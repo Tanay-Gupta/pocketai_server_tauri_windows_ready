@@ -1,137 +1,250 @@
-import { Copy, Power, RefreshCw, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, errorText, type ServerStatus } from "../lib/api";
+import { Copy, ExternalLink, Power, RefreshCw, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Dialog, Eyebrow, GlassPanel, PillButton, Row, Toggle, useToast } from "../components/ui";
+import { api, errorText, type DeviceSetupStatus, type ServerStatus, type WorkerState } from "../lib/api";
 import { DEFAULT_SERVER_ADDRESS } from "../lib/constants";
-import { backendLabel, runtimeLabel, taskLabel } from "../lib/format";
 import { useApp } from "../lib/store";
-import type { RequestLog } from "../lib/types";
-import { Badge, Eyebrow, GlassPanel, PillButton, Row, Stat, Toggle, useToast } from "../components/ui";
 
-export function ServerPage() {
+function maskId(value: string | null | undefined) {
+  if (!value) return null;
+  return value.length < 10 ? "••••••" : `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function workerMessage(configured: boolean, worker: WorkerState | null) {
+  if (!configured) return { title: "Device Setup Required", detail: "An administrator needs to provision this installation.", tone: "text-muted" };
+  switch (worker?.status ?? "disconnected") {
+    case "connecting": return { title: "Connecting to Pocket AI", detail: "Opening the authenticated gateway connection.", tone: "text-amber" };
+    case "connected": return { title: "Connected — Waiting for model", detail: "Load a text generation model to make this device available for inference.", tone: "text-amber" };
+    case "readiness_pending": return { title: "Registering model readiness", detail: `Waiting for the gateway to acknowledge ${worker?.advertised_model ?? "the active model"}.`, tone: "text-amber" };
+    case "ready": return { title: "Server Online", detail: `${worker?.advertised_model ?? "Model"} is ready for requests through the gateway.`, tone: "text-accent-light" };
+    case "reconnecting": return { title: "Reconnecting", detail: `Connection interrupted. Retry ${worker?.reconnect_attempts ?? 0}.`, tone: "text-amber" };
+    case "repair_required": return { title: "Device authentication failed", detail: "The saved device credential was rejected. Administrator provisioning is required.", tone: "text-danger" };
+    case "stopping": return { title: "Stopping Server", detail: "Waiting for the worker connection to close.", tone: "text-amber" };
+    case "error": return { title: "Connection Error", detail: worker?.last_error ?? "The gateway connection could not be established.", tone: "text-danger" };
+    default: return { title: "Server Stopped", detail: "This device is configured and ready to connect when you start the server.", tone: "text-muted" };
+  }
+}
+
+export function ServerPage({ onOpenModels }: { onOpenModels: () => void }) {
   const { loaded } = useApp();
   const toast = useToast();
-  const [st, setSt] = useState<ServerStatus | null>(null);
-  const [address, setAddress] = useState(DEFAULT_SERVER_ADDRESS);
+  const [setup, setSetup] = useState<DeviceSetupStatus | null>(null);
+  const [worker, setWorker] = useState<WorkerState | null>(null);
+  const [local, setLocal] = useState<ServerStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [log, setLog] = useState<RequestLog[]>([]);
+  const [setupStage, setSetupStage] = useState<string | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [developerKey, setDeveloperKey] = useState<string | null>(null);
+  const [showDeveloperKey, setShowDeveloperKey] = useState(false);
+  // Never infer the active model from the installed-model registry or from an
+  // arbitrary loaded model. The engine's explicit active ID is authoritative.
+  const active = loaded.active ? loaded.models.find((m) => m.id === loaded.active) : undefined;
+  const modelLabel = active?.id ?? (loaded.models.length === 0 ? "No model loaded" : "No model selected");
 
-  const reload = () => { api.serverStatus().then(setSt).catch(() => {}); };
+  async function refreshGateway() {
+    const [device, state] = await Promise.all([api.deviceSetupStatus(), api.workerStatus()]);
+    setSetup(device);
+    setWorker(state);
+  }
+  async function refreshLocal() {
+    try { setLocal(await api.serverStatus()); } catch { /* local API is an optional advanced service */ }
+  }
+
   useEffect(() => {
-    reload();
-    api.appInfo().then((i) => i.serverAddress && setAddress(i.serverAddress)).catch(() => {});
-    api.serverLog((l) => setLog((x) => [...x.slice(-199), l])).catch(() => {});
-    const t = setInterval(reload, 2500);
-    return () => clearInterval(t);
+    void refreshGateway().catch((e) => setErr(errorText(e)));
+    void refreshLocal();
+    const timer = setInterval(() => {
+      void refreshGateway().catch((e) => setErr(errorText(e)));
+      void refreshLocal();
+    }, 1500);
+    return () => clearInterval(timer);
   }, []);
 
-  const active = loaded.models.find((m) => m.id === loaded.active) ?? loaded.models[0];
-  const online = !!st?.running;
-  const statusColor = online ? "#6EE7A8" : "#71717A";
-  const chart = useMemo(() => log.filter((l) => l.path.includes("chat")).slice(-40).map((l, i) => ({ i, ms: l.millis })), [log]);
+  const configured = setup?.deviceConfigured ?? false;
+  const status = workerMessage(configured, worker);
+  const deviceId = maskId(worker?.device_id);
+  const running = !!worker && !["disconnected", "repair_required", "error"].includes(worker.status);
 
-  async function toggle() {
+  async function toggleWorker() {
     setBusy(true); setErr(null);
-    try { online ? await api.serverStop() : await api.serverStart(); reload(); } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
+    try {
+      if (running) await api.workerStop();
+      else await api.workerStart();
+      await refreshGateway();
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
   }
-  const copy = (t: string, what: string) => { navigator.clipboard.writeText(t); toast(`${what} copied`); };
+
+  async function checkSetup(): Promise<boolean> {
+    setErr(null);
+    try {
+      await refreshGateway();
+      toast("Device setup status refreshed");
+      return (await api.deviceSetupStatus()).deviceConfigured;
+    } catch (e) { setErr(errorText(e)); return false; }
+  }
+
+  async function getDeveloperKey() {
+    if (developerKey) return developerKey;
+    const key = await api.developerApiKey();
+    setDeveloperKey(key);
+    return key;
+  }
+
+  async function copyDeveloperKey() {
+    try { await navigator.clipboard.writeText(await getDeveloperKey()); toast("Developer API key copied"); }
+    catch (e) { toast(errorText(e), "bad"); }
+  }
+
+  async function copyApiConfiguration() {
+    try {
+      if (!active) throw new Error("Load and select a model before copying the API configuration.");
+      const key = await getDeveloperKey();
+      await navigator.clipboard.writeText(JSON.stringify({ baseURL: DEFAULT_SERVER_ADDRESS, apiKey: key, model: active.id }, null, 2));
+      toast("API configuration copied");
+    } catch (e) { toast(errorText(e), "bad"); }
+  }
+
+  async function provisionDevice() {
+    setBusy(true); setErr(null); setSetupStage("Registering device...");
+    try {
+      await api.deviceSetupProvision(setSetupStage);
+      await refreshGateway();
+      setSetupStage("Device setup complete.");
+      toast("Device configured");
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function clearTestingSetup() {
+    const accepted = confirm("This clears local testing credentials only. It does not revoke the device or API key on the gateway. Ask an administrator to revoke them before re-provisioning if they may still be active.");
+    if (!accepted) return;
+    try {
+      if (running) await api.workerStop();
+      await api.deviceSetupClear();
+      setDeveloperKey(null); setShowDeveloperKey(false); setSetupStage(null);
+      await refreshGateway(); toast("Local testing setup cleared");
+    }
+    catch (e) { setErr(errorText(e)); }
+  }
+
+  async function toggleDeveloperKey() {
+    if (showDeveloperKey) {
+      setShowDeveloperKey(false);
+      setDeveloperKey(null);
+      return;
+    }
+    try { await getDeveloperKey(); setShowDeveloperKey(true); }
+    catch (e) { toast(errorText(e), "bad"); }
+  }
+
+  async function updateLocal(next: ServerStatus["settings"]) {
+    try {
+      await api.setServer(next);
+      await refreshLocal();
+      toast("Local API setting saved");
+    } catch (e) {
+      toast(errorText(e), "bad");
+      await refreshLocal();
+    }
+  }
 
   return (
     <div className="space-y-5">
-      {/* Hero — port of server_page.dart billboard */}
-      <section className="relative min-h-[340px] overflow-hidden rounded-[24px] border border-white/10 bg-[#050606]">
-        <img src="/hero_billboard.png" alt="" className="absolute inset-0 h-full w-full object-cover object-right opacity-90" draggable={false} />
-        <div className="absolute inset-0 bg-gradient-to-r from-hero via-[#060707d9] to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-t from-hero to-transparent to-55%" />
-        <div className="relative max-w-[680px] px-10 pb-7 pt-10">
-          <div className="flex items-center gap-2.5">
-            <span className="h-2 w-2 rounded-full" style={{ background: statusColor }} />
-            <span className="eyebrow" style={{ color: statusColor }}>{online ? "Online" : "Offline"}</span>
-            <span className="eyebrow text-[#52525B]">/</span>
-            <span className="truncate text-[11px] font-medium uppercase tracking-[0.08em] text-[#A1A1AA]">
-              {active ? `${runtimeLabel[active.runtime]} · ${backendLabel[active.report.selected_backend]}${active.report.fell_back_to_cpu ? " (CPU fallback)" : ""}` : "No model loaded"}
-            </span>
+      <section className="relative overflow-hidden rounded-[24px] border border-white/10 bg-[#050606]">
+        <img src="/hero_billboard.png" alt="" className="absolute inset-0 h-full w-full object-cover object-right opacity-60" draggable={false} />
+        <div className="absolute inset-0 bg-gradient-to-r from-hero via-[#060707e8] to-[#06070755]" />
+        <div className="relative max-w-[760px] px-9 py-8">
+          <Eyebrow>Gateway Hosting</Eyebrow>
+          {setup?.internalTestingProvisioning && <div className="mt-3 inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-amber-200">Internal testing build · private use only</div>}
+          <div className="mt-4 flex items-center gap-3">
+            <span className={`h-2.5 w-2.5 rounded-full ${worker?.status === "ready" ? "bg-accent-light" : worker?.status === "error" || worker?.status === "repair_required" ? "bg-danger" : "bg-white/30"}`} />
+            <h1 className="text-[32px] font-semibold tracking-[-1px]">{status.title}</h1>
           </div>
-          <h1 className="mt-5 text-[48px] font-semibold leading-[1.06] tracking-[-1.7px] text-white">{active?.id ?? "No model loaded"}</h1>
-          <p className="mt-2.5 text-[15px] leading-[1.55] text-[#A1A1AA]">
-            {err ?? "OpenAI-compatible endpoint running locally on your Windows PC. No rate limits. No per-token bills."}
-          </p>
+          <p className={`mt-2 max-w-[620px] text-[14px] leading-6 ${err || setup?.setupError ? "text-danger" : status.tone}`}>{err ?? setupStage ?? setup?.setupError ?? status.detail}</p>
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            <PillButton variant="primary" busy={busy} onClick={toggle} icon={<Power className="h-4 w-4" />}>{online ? "Stop Server" : "Start Server"}</PillButton>
-            <PillButton onClick={() => copy(address, "Server address")} icon={<Copy className="h-4 w-4" />}><span className="font-mono text-[12.5px]">{address}</span></PillButton>
-            {active && <div className="flex gap-1.5">{active.tasks.map((t) => <Badge key={t}>{taskLabel[t]}</Badge>)}</div>}
+            {configured && <PillButton variant="primary" busy={busy} onClick={toggleWorker} icon={<Power className="h-4 w-4" />}>
+              {running ? "Stop Server" : worker?.status === "repair_required" || worker?.status === "error" ? "Retry Connection" : "Start Server"}
+            </PillButton>}
+            {!configured && (setup?.internalTestingProvisioning
+              ? <PillButton variant="primary" busy={busy} onClick={() => void provisionDevice()} icon={<ShieldCheck className="h-4 w-4" />}>Set Up Device</PillButton>
+              : <PillButton variant="primary" onClick={() => setPairingOpen(true)} icon={<ShieldCheck className="h-4 w-4" />}>Start Pairing</PillButton>)}
+            {setup?.internalTestingProvisioning && (setup.provisioningPending || setup.deviceConfigured) && <PillButton variant="ghost" onClick={() => void clearTestingSetup()}>Re-provision device</PillButton>}
+            <PillButton onClick={() => { void checkSetup(); }} icon={<RefreshCw className="h-4 w-4" />}>Check device setup</PillButton>
+            {worker?.status === "ready" && worker.advertised_model && <span className="rounded-full border border-white/10 px-3 py-2 font-mono text-[12px] text-muted">{worker.advertised_model}</span>}
           </div>
         </div>
-        <div className="relative grid grid-cols-4 gap-6 border-t border-white/10 px-10 py-5">
-          <Stat label="Requests" value={active?.requests ?? 0} />
-          <Stat label="Tokens out" value={(active?.tokens_out ?? 0).toLocaleString()} />
-          <Stat label="Context" value={active?.context_length?.toLocaleString() ?? "—"} />
-          <Stat label="Load time" value={active ? `${(active.report.load_millis / 1000).toFixed(1)} s` : "—"} sub={active?.report.device_name} />
+        <div className="relative grid gap-4 border-t border-white/10 px-9 py-5 sm:grid-cols-3">
+          <div><div className="text-[11px] uppercase tracking-[0.08em] text-subtle">Device setup</div><div className="mt-1 text-[13px] font-medium">{configured ? "Device configured" : "Not configured"}</div></div>
+          <div><div className="text-[11px] uppercase tracking-[0.08em] text-subtle">Model</div><div className="mt-1 truncate text-[13px] font-medium">{modelLabel}</div></div>
+          <div><div className="text-[11px] uppercase tracking-[0.08em] text-subtle">Device identifier</div><div className="mt-1 font-mono text-[13px] font-medium">{deviceId ?? (setup?.deviceId ? maskId(setup.deviceId) : configured ? "Shown after connection" : "—")}</div></div>
         </div>
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">
-        <GlassPanel className="p-6">
-          <Eyebrow>Connection details</Eyebrow>
-          <div className="mt-4">
-            <label className="block text-[14px] font-semibold" htmlFor="server-address">Server address (Base URL)</label>
-            <p className="mt-1 text-[12.5px] text-muted">Enter this when an app asks for a Base URL, Server URL or API URL.</p>
-            <div className="relative mt-1">
-              <input id="server-address" readOnly value={address} onFocus={(e) => e.currentTarget.select()} className="input w-full pr-11 font-mono text-[13px]" data-selectable />
-              <button type="button" aria-label="Copy server address" title="Copy" onClick={() => copy(address, "Server address")}
-                className="no-drag absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-muted transition hover:bg-white/10 hover:text-ink">
-                <Copy className="h-4 w-4" />
-              </button>
-            </div>
+      {worker?.status === "connected" && !active && (
+        <GlassPanel className="p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div><Eyebrow>Model status</Eyebrow><p className="mt-1 text-[13px] text-muted">The gateway connection is active. Load a text generation model before requests can be served.</p></div>
+            <PillButton onClick={onOpenModels}>Open Models</PillButton>
           </div>
         </GlassPanel>
+      )}
 
-        <GlassPanel className="p-6">
-          <Eyebrow>Local API</Eyebrow>
-          {st && (
-            <div className="mt-2">
-              <Row title="LAN access" hint={st.settings.lanEnabled ? `Reachable at ${st.lanAddresses.join(", ") || "no LAN address"}` : "Only this PC (127.0.0.1)"}>
-                <Toggle label="LAN access" checked={st.settings.lanEnabled} onChange={async (v) => { await api.setServer({ ...st.settings, lanEnabled: v }); reload(); }} />
-              </Row>
-              <Row title="CORS" hint="Allow browser apps to call the API"><Toggle label="CORS" checked={st.settings.corsEnabled} onChange={async (v) => { await api.setServer({ ...st.settings, corsEnabled: v }); reload(); }} /></Row>
-              <Row title="Require access key" hint="Recommended, especially with LAN on"><Toggle label="Require access key" checked={st.settings.requireAccessKey} onChange={async (v) => { await api.setServer({ ...st.settings, requireAccessKey: v }); reload(); }} /></Row>
-              {st.accessKey && (
-                <Row title="Local access key" hint="Used by apps on this PC or LAN that call the local API">
-                  <div className="flex items-center gap-1.5">
-                    <PillButton variant="ghost" onClick={() => copy(st.accessKey!, "Access key")} icon={<Copy className="h-3.5 w-3.5" />}>Copy</PillButton>
-                    <PillButton variant="ghost" onClick={async () => { await api.rotateKey(); reload(); toast("New access key created"); }} icon={<RefreshCw className="h-3.5 w-3.5" />}>Rotate</PillButton>
-                  </div>
-                </Row>
-              )}
-              <Row title="Windows Firewall" hint={st.firewallRule ? "Inbound rule present (private/domain networks)" : "No inbound rule — LAN devices may be blocked"}>
-                <PillButton onClick={async () => { try { await api.setFirewall(!st.firewallRule); reload(); } catch (e) { toast(errorText(e), "bad"); } }} icon={<ShieldCheck className="h-4 w-4" />}>{st.firewallRule ? "Remove rule" : "Allow"}</PillButton>
-              </Row>
-            </div>
-          )}
-        </GlassPanel>
-      </div>
+      <GlassPanel className="p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div><Eyebrow>Developer Access</Eyebrow><p className="mt-1 text-[13px] text-muted">Use the OpenAI-compatible gateway with the developer API key stored for this device.</p></div>
+          {setup?.developerApiKeyAvailable && <div className="flex gap-2">
+            <PillButton onClick={() => void toggleDeveloperKey()}>{showDeveloperKey ? "Mask key" : "Show key"}</PillButton>
+            <PillButton onClick={() => void copyDeveloperKey()} icon={<Copy className="h-4 w-4" />}>Copy API Key</PillButton>
+            <PillButton variant="primary" onClick={() => void copyApiConfiguration()} icon={<Copy className="h-4 w-4" />}>Copy API Configuration</PillButton>
+          </div>}
+        </div>
+        <div className="mt-5 grid gap-4 md:grid-cols-2">
+          <div><div className="text-[11px] uppercase tracking-[0.08em] text-subtle">API Base URL</div><div className="mt-1 flex items-center gap-2 font-mono text-[13px] text-ink">{DEFAULT_SERVER_ADDRESS}<button type="button" aria-label="Copy API Base URL" className="text-muted hover:text-ink" onClick={() => navigator.clipboard.writeText(DEFAULT_SERVER_ADDRESS).then(() => toast("API Base URL copied"))}><Copy className="h-3.5 w-3.5" /></button></div></div>
+          <div><div className="text-[11px] uppercase tracking-[0.08em] text-subtle">Developer API key</div><div className="mt-1 font-mono text-[13px] text-ink">{setup?.developerApiKeyAvailable ? showDeveloperKey && developerKey ? developerKey : developerKey ? `pn_sk_••••••${developerKey.slice(-4)}` : "pn_sk_••••••••••••" : "Not provisioned"}</div></div>
+        </div>
+        {!setup?.developerApiKeyAvailable && <p className="mt-4 text-[12.5px] text-muted">{setup?.internalTestingProvisioning ? "Device setup creates and stores the testing API key automatically." : "An administrator can provision a developer key with the device setup utility. This key is separate from the device credential."}</p>}
+        <div className="mt-4 flex items-center gap-2 text-[12px] text-muted"><ExternalLink className="h-3.5 w-3.5" />Non-streaming chat completions are supported by the gateway.</div>
+      </GlassPanel>
 
-      <div className="grid gap-5">
-        <GlassPanel className="p-6">
-          <Eyebrow>Chat latency (last 40 requests)</Eyebrow>
-          <div className="mt-3 h-40">
-            {chart.length ? (
-              <ResponsiveContainer>
-                <AreaChart data={chart}>
-                  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6EE7A8" stopOpacity={0.35} /><stop offset="100%" stopColor="#6EE7A8" stopOpacity={0} /></linearGradient></defs>
-                  <XAxis dataKey="i" hide /><YAxis width={40} tick={{ fill: "#71717A", fontSize: 11 }} unit="ms" />
-                  <Tooltip contentStyle={{ background: "#1C1C1F", border: "none", borderRadius: 10, fontSize: 12 }} />
-                  <Area dataKey="ms" stroke="#6EE7A8" fill="url(#g)" strokeWidth={2} isAnimationActive={false} />
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : <div className="grid h-full place-items-center text-[12.5px] text-subtle">No chat requests yet.</div>}
-          </div>
-          <div className="mt-3 max-h-40 space-y-1 overflow-auto font-mono text-[11.5px] text-muted" data-selectable>
-            {log.slice().reverse().slice(0, 30).map((l, i) => <div key={i} className="flex gap-3"><span className="text-subtle">{l.at.slice(11, 19)}</span><span>{l.method}</span><span className="flex-1 truncate">{l.path}</span><span className={l.status < 400 ? "text-accent-light" : "text-danger"}>{l.status}</span><span>{l.millis}ms</span></div>)}
-          </div>
-        </GlassPanel>
-      </div>
+      <details className="group rounded-[20px] border border-white/10 bg-white/[0.025]">
+        <summary className="cursor-pointer list-none px-6 py-4 text-[13px] font-semibold text-muted marker:hidden">Advanced · Local API</summary>
+        <div className="border-t border-white/10 p-6">
+          <p className="mb-4 text-[12.5px] text-muted">This separate local HTTP listener serves requests from this PC or LAN. It does not control the remote gateway connection above.</p>
+          {local && <>
+            <Row title="Local API server" hint={local.running ? `Listening at ${local.address}` : "Stopped"}>
+              <PillButton variant={local.running ? "secondary" : "primary"} onClick={async () => { try { local.running ? await api.serverStop() : await api.serverStart(); await refreshLocal(); } catch (e) { toast(errorText(e), "bad"); } }} icon={<Power className="h-4 w-4" />}>{local.running ? "Stop" : "Start"}</PillButton>
+            </Row>
+            <Row title="LAN access" hint={local.settings.lanEnabled ? `Reachable at ${local.lanAddresses.join(", ") || "no LAN address"}` : "Only this PC (127.0.0.1)"}>
+              <Toggle label="LAN access" checked={local.settings.lanEnabled} onChange={(v) => void updateLocal({ ...local.settings, lanEnabled: v })} />
+            </Row>
+            <Row title="CORS" hint="Allow browser apps to call the local API">
+              <Toggle label="CORS" checked={local.settings.corsEnabled} onChange={(v) => void updateLocal({ ...local.settings, corsEnabled: v })} />
+            </Row>
+            <Row title="Require access key" hint="Controls authentication for this local API only">
+              <Toggle label="Require access key" checked={local.settings.requireAccessKey} onChange={(v) => void updateLocal({ ...local.settings, requireAccessKey: v })} />
+            </Row>
+            {local.accessKey && <Row title="Local access key" hint="Stored in Windows Credential Manager">
+              <div className="flex gap-2"><PillButton variant="ghost" onClick={() => void navigator.clipboard.writeText(local.accessKey!).then(() => toast("Local access key copied"))} icon={<Copy className="h-3.5 w-3.5" />}>Copy</PillButton><PillButton variant="ghost" onClick={async () => { try { await api.rotateKey(); await refreshLocal(); toast("New local access key created"); } catch (e) { toast(errorText(e), "bad"); } }} icon={<RefreshCw className="h-3.5 w-3.5" />}>Rotate</PillButton></div>
+            </Row>}
+            {local.settings.lanEnabled && <Row title="Windows Firewall" hint={local.firewallRule ? "Inbound rule present" : "No inbound rule for the local LAN API"}>
+              <PillButton onClick={async () => { try { await api.setFirewall(!local.firewallRule); await refreshLocal(); } catch (e) { toast(errorText(e), "bad"); } }} icon={<ShieldCheck className="h-4 w-4" />}>{local.firewallRule ? "Remove rule" : "Allow"}</PillButton>
+            </Row>}
+          </>}
+        </div>
+      </details>
+
+      <Dialog open={pairingOpen} onClose={() => setPairingOpen(false)} title="Administrator-assisted device setup">
+        <p className="text-[13px] leading-6 text-muted">This backend has no public self-service pairing endpoint. This screen guides a local setup only; it does not create or cancel a backend pairing session.</p>
+        <ol className="mt-4 list-decimal space-y-2 pl-5 text-[13px] leading-6 text-muted">
+          <li>Ask your administrator to run <code>scripts/provision-device.ps1</code> on this Windows account.</li>
+          <li>The script uses the backend’s existing admin routes and stores the <code>pn_dev_</code> device credential and <code>pn_sk_</code> developer key separately in Windows Credential Manager.</li>
+          <li>If the administrator already issued both credentials, the script can import them with masked prompts using <code>-ImportExisting</code>.</li>
+          <li>Return here and choose <strong>Check device setup</strong>. Start Server becomes available when the native credential store detects the device token.</li>
+        </ol>
+        <div className="mt-5 flex justify-end gap-2"><PillButton onClick={() => setPairingOpen(false)}>Stop Pairing</PillButton><PillButton variant="primary" onClick={async () => { if (await checkSetup()) setPairingOpen(false); }}>Check setup</PillButton></div>
+      </Dialog>
     </div>
   );
 }

@@ -7,13 +7,27 @@
   real model inference still require the checks in docs/WINDOWS_VALIDATION_CHECKLIST.md.
 #>
 [CmdletBinding()]
-param([switch]$SkipTests)
+param([switch]$SkipTests, [switch]$InternalTesting)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_common.ps1')
 $root = Get-RepoRoot
 Set-Location $root
 
-Write-BuildProfile 'CPU-only (no Vulkan, no DirectML, no CUDA)' '--no-default-features --features cpu  (llamacpp-cpu, onnx-cpu, candle)' `
+if ($InternalTesting) {
+    if ([string]::IsNullOrWhiteSpace($env:POCKETAI_TEST_ADMIN_SECRET)) { Fail 'Internal testing requires the owner-provided POCKETAI_TEST_ADMIN_SECRET in this local PowerShell environment. The value is never read back or printed.' }
+    $internalAdminSecret = $env:POCKETAI_TEST_ADMIN_SECRET
+    Remove-Item Env:POCKETAI_TEST_ADMIN_SECRET -ErrorAction SilentlyContinue
+    $env:POCKETAI_ALLOW_INTERNAL_TESTING_RELEASE = '1'
+    $cargoFeatures = 'cpu,internal-testing'
+    $tauriConfig = 'src-tauri/tauri.internal-testing.conf.json'
+    $profile = 'INTERNAL TESTING CPU-only (private build; includes compiled Admin Secret)'
+} else {
+    $cargoFeatures = 'cpu'
+    $tauriConfig = 'src-tauri/tauri.cpu.conf.json'
+    $profile = 'CPU-only (no Vulkan, no DirectML, no CUDA)'
+}
+
+Write-BuildProfile $profile "--no-default-features --features $cargoFeatures  (llamacpp-cpu, onnx-cpu, candle)" `
     @('CARGO_TARGET_DIR', 'LIBCLANG_PATH', 'VULKAN_SDK', 'CUDA_PATH')
 if ($env:CUDA_PATH) { Write-Host 'note  CUDA_PATH is set but is not used by this profile.' -ForegroundColor Yellow }
 
@@ -27,13 +41,13 @@ Assert-Tool 'npm' 'Install Node.js.'
 
 Invoke-Checked 'npm' @('ci')
 
-$ortFeatures = (& cargo tree --locked --no-default-features --features cpu -p pocketai-server -e features -i ort-sys 2>&1) -join "`n"
+$ortFeatures = (& cargo tree --locked --no-default-features --features $cargoFeatures -p pocketai-server -e features -i ort-sys 2>&1) -join "`n"
 if ($LASTEXITCODE -ne 0) { Fail "Could not inspect the CPU ONNX Runtime feature graph:`n$ortFeatures" }
 if ($ortFeatures -notmatch 'ort feature "load-dynamic"') { Fail 'The CPU ONNX profile must load the explicitly packaged ONNX Runtime dynamically.' }
 foreach ($forbidden in @('copy-dylibs', 'download-binaries', 'directml', 'cuda', 'vulkan')) {
     if ($ortFeatures -match "feature `"$forbidden`"") { Fail "The CPU ONNX feature graph unexpectedly enables $forbidden.`n$ortFeatures" }
 }
-$tauriFeatures = (& cargo tree --locked --no-default-features --features cpu -p pocketai-server -e features -i tauri 2>&1) -join "`n"
+$tauriFeatures = (& cargo tree --locked --no-default-features --features $cargoFeatures -p pocketai-server -e features -i tauri 2>&1) -join "`n"
 if ($LASTEXITCODE -ne 0) { Fail "Could not inspect CPU Tauri features:`n$tauriFeatures" }
 if ($tauriFeatures -match 'tauri feature "devtools"') { Fail 'The production CPU profile must not include Tauri DevTools.' }
 
@@ -45,12 +59,27 @@ if (-not $SkipTests) {
     $env:POCKETAI_ORT_DLL = Join-Path $root 'src-tauri\onnxruntime-cpu\onnxruntime.dll'
     try { Invoke-Checked 'cargo' @('test', '--locked', '-p', 'runtime-onnx', '--no-default-features', '--features', 'cpu-dynamic') }
     finally { $env:POCKETAI_ORT_DLL = $oldOrtDll }
-    Invoke-Checked 'cargo' @('test', '--locked', '-p', 'pocketai-server', '--no-default-features', '--features', 'cpu')
+    if ($InternalTesting) {
+        $env:POCKETAI_TEST_ADMIN_SECRET = $internalAdminSecret
+        try { Invoke-Checked 'cargo' @('test', '--locked', '-p', 'pocketai-server', '--no-default-features', '--features', $cargoFeatures) }
+        finally { Remove-Item Env:POCKETAI_TEST_ADMIN_SECRET -ErrorAction SilentlyContinue }
+    } else {
+        Invoke-Checked 'cargo' @('test', '--locked', '-p', 'pocketai-server', '--no-default-features', '--features', $cargoFeatures)
+    }
 }
 Clear-OldBundles $root
 # Tauri flags (--features) come before `--`; everything after `--` goes to cargo.
 # --no-default-features drops Vulkan + DirectML; the `cpu` feature re-adds the CPU adapters.
-Invoke-Checked 'npx' @('tauri', 'build', '--features', 'cpu', '--config', 'src-tauri/tauri.cpu.conf.json', '--', '--locked', '--no-default-features')
+if ($InternalTesting) {
+    Write-Host 'SECURITY: The resulting private installer contains the owner-provided Admin Secret. Do not distribute it publicly.' -ForegroundColor Yellow
+}
+if ($InternalTesting) {
+    $env:POCKETAI_TEST_ADMIN_SECRET = $internalAdminSecret
+    try { Invoke-Checked 'npx' @('tauri', 'build', '--features', $cargoFeatures, '--config', $tauriConfig, '--', '--locked', '--no-default-features') }
+    finally { Remove-Item Env:POCKETAI_TEST_ADMIN_SECRET -ErrorAction SilentlyContinue }
+} else {
+    Invoke-Checked 'npx' @('tauri', 'build', '--features', $cargoFeatures, '--config', $tauriConfig, '--', '--locked', '--no-default-features')
+}
 
 Assert-Installers $root
 Assert-FrontendAssets $root

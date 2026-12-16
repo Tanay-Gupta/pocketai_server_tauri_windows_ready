@@ -25,6 +25,9 @@ onnx-cpu = ["runtime-onnx/cpu-dynamic"]
 cpu = ["llamacpp-cpu", "onnx-cpu", "candle"]
 # Diagnostic CPU installer: adds the Tauri DevTools compile feature only here.
 diagnostic = ["cpu", "tauri/devtools"]
+# Private, non-production test build: provisions a device through the existing
+# backend using a compile-time secret supplied through the build environment.
+internal-testing = ["dep:reqwest"]
 # CUDA build (needs the CUDA 12.x toolkit at build time; see docs/CUDA_BUILD.md):
 #   npx tauri build --features cuda -c src-tauri/tauri.cuda.conf.json
 llamacpp-cuda = ["llamacpp", "runtime-llamacpp/cuda"]
@@ -59,6 +62,7 @@ sysinfo = "0.33"
 fs4 = { version = "0.13", features = ["sync"] }
 local-ip-address = "0.6"
 base64 = "0.22"
+reqwest = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

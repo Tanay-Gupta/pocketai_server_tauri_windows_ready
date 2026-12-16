@@ -65,7 +65,9 @@ pub fn set_firewall_rule(enabled: bool, port: u16) -> anyhow::Result<bool> {
 
 pub mod secrets {
     use super::CRED_SERVICE;
+    #[allow(dead_code)] // used by the normal build; internal-testing stores these in its local test config instead
     pub const DEVICE_TOKEN: &str = "controller_device_token";
+    #[allow(dead_code)]
     pub const CONTROLLER_API_KEY: &str = "controller_api_key";
     pub const LOCAL_ACCESS_KEY: &str = "local_api_access_key";
     pub const HF_TOKEN: &str = "huggingface_token";
@@ -118,5 +120,25 @@ mod credential_provisioning_tests {
                 .any(|l| l.contains(bad));
             assert!(!in_code, "script handles the secret unsafely via `{bad}`");
         }
+    }
+
+    #[test]
+    fn full_provisioning_uses_backend_contract_and_separate_credential_names() {
+        let script = include_str!("../../scripts/provision-device.ps1");
+        assert!(script.contains("$deviceTarget = \"$deviceCredential.$service\""));
+        assert!(script.contains("$apiTarget = \"$apiCredential.$service\""));
+        assert!(script.contains("'/admin/devices'"));
+        assert!(script.contains("@{ name = $DeviceName; model_id = $ModelId }"));
+        assert!(script.contains("'/admin/keys'"));
+        assert!(script.contains("@{ device_id = $device.device_id; label = $KeyLabel }"));
+        assert!(script.contains("'/admin/devices'"));
+        assert!(script.contains("Read-Host -Prompt $Prompt -AsSecureString"));
+        assert!(script.contains("Persist = 3"), "credential persistence must match keyring's CRED_PERSIST_ENTERPRISE");
+        assert!(script.contains("-ImportExisting"));
+        assert!(script.contains("-RotateApiKey"));
+        assert!(script.contains("$ValidateExisting"));
+        assert!(!script.contains("ADMIN_SECRET ="));
+        assert!(!script.contains("pn_dev_abcdefghijklmnopqrstuvwxyz"));
+        assert!(!script.contains("pn_sk_abcdefghijklmnopqrstuvwxyz"));
     }
 }

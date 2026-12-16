@@ -4,7 +4,7 @@ Multi-format, multi-runtime local AI server. Successor to the Flutter Windows bu
 
 * `crates/pocketai-core` — model/task/format types, runtime contract, router, HF analysis, downloader, planner, SQLite, migration
 * `crates/pocketai-api` — OpenAI-compatible local API + task endpoints
-* `crates/pocketai-controller` — Pocket AI Server relay worker (single Server Address, internal authentication)
+* `crates/pocketai-controller` — authenticated Pocket AI Gateway worker with readiness acknowledgements and local inference relay
 * `crates/runtime-*` — llama.cpp, ONNX Runtime, Candle, optional Transformers/Diffusers
 * `src-tauri` — desktop host; `src` — React UI (Server · Models · Engine · Chat · Playground · Settings)
 
@@ -16,8 +16,8 @@ Start with `docs/MIGRATION_STATUS.md` (honest status), then `docs/WINDOWS_BUILD.
 
 **Backend.** First run starts on **Automatic** with the CPU as the fallback choice (`auto_backend: true`, `backend: Cpu`, written only when no engine setting exists). Automatic picks the best backend each runtime can really use and shows why; an explicit unsupported choice fails with a reason (no silent CPU unless *Allow CPU fallback* is on). Diagnostics: `scripts\diagnose.ps1`; logs: `%APPDATA%\PocketAI Server (Tauri)\logs\` (daily files named `pocketai.log.<date>`).
 
-**Controller credential.** The relay device token lives in Windows Credential Manager under target `controller_device_token.PocketAI Server (Windows)`; provision it with `scripts\provision-device-token.ps1` (`-Check`, `-Remove`). `cmdkey` does not work. The old Flutter admin key is compromised and must be rotated server-side.
+**Gateway credentials.** The worker device token (`pn_dev_`) and developer API key (`pn_sk_`) live in separate Windows Credential Manager entries. An administrator provisions them with `scripts\provision-device.ps1`; the utility prompts for ADMIN_SECRET at runtime and is excluded from the Windows installer. The old Flutter admin key is compromised and must be rotated server-side.
 
 **Flutter migration.** The old app's data path `%APPDATA%\Miraidyo\PocketAI Server` is **unverified** (assumed; the original Flutter ZIP was not available). Migration only reads that data.
 
-**Server connection.** The app shows one field, *Server Address* (`https://api.pocketaiserver.app/v1`), with a copy button. There is no pairing, QR code or credential screen; authentication is internal (see `docs/CONTROLLER_INTEGRATION.md`).
+**Server connection.** Hosting distinguishes device setup, model readiness, and the outbound gateway worker. The external base URL is `https://api.pocketaiserver.app/v1`; Developer Access can reveal or copy the developer key on request. Device tokens and the internal worker URL stay native-only. The local HTTP API is kept under Advanced settings (see `docs/CONTROLLER_INTEGRATION.md`).

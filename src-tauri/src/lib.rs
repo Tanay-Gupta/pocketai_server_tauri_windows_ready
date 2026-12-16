@@ -2,6 +2,10 @@ mod chat;
 mod commands;
 mod hardware;
 mod platform;
+#[cfg(any(feature = "internal-testing", test))]
+pub(crate) mod internal_testing;
+#[cfg(feature = "internal-testing")]
+pub(crate) mod testing_secrets;
 mod state;
 
 use pocketai_core::db::Db;
@@ -158,7 +162,7 @@ pub fn run() {
             TrayIconBuilder::with_id("tray").icon(app.default_window_icon().unwrap().clone()).tooltip("PocketAI Server").menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "show" => { if let Some(w) = app.get_webview_window("main") { let _ = w.show(); let _ = w.set_focus(); } }
-                    "server" => { let h = app.clone(); tauri::async_runtime::spawn(async move { let s = h.state::<AppState>(); let running = s.server.lock().await.is_some(); if running { if let Some(x) = s.server.lock().await.take() { x.stop.cancel(); } } else { let _ = commands::start_server(&s).await; } }); }
+                    "server" => { let h = app.clone(); tauri::async_runtime::spawn(async move { let s = h.state::<AppState>(); let running = s.server.lock().await.is_some(); if running { let _ = commands::stop_server(&s).await; } else { let _ = commands::start_server(&s).await; } }); }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -181,7 +185,8 @@ pub fn run() {
                 tracing::error!("startup: configured main window was not created");
             }
 
-            // Background start-up: resume downloads, restore last model, start API / controller.
+            // Background start-up: resume downloads, restore the model, and
+            // start the optional local API. Gateway hosting is user-controlled.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let s = h.state::<AppState>();
@@ -197,8 +202,6 @@ pub fn run() {
                     }
                 }
                 if s.server_settings().start_on_launch { if let Err(err) = commands::start_server(&s).await { tracing::warn!("{err}"); } }
-                // Relay worker only runs for a device that already holds stored authorization.
-                if platform::secrets::get(platform::secrets::DEVICE_TOKEN).is_some() { if let Err(err) = commands::start_worker(&s).await { tracing::warn!("{err}"); } }
             });
             Ok(())
         })
@@ -209,11 +212,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::frontend_diagnostic,
             commands::app_info, commands::hardware_profile, commands::runtimes,
-            commands::models_list, commands::model_delete, commands::model_load, commands::model_unload, commands::model_set_active, commands::loaded_models, commands::model_trust, commands::model_import_local,
+            commands::models_list, commands::catalog_models, commands::catalog_download, commands::model_delete, commands::model_load, commands::model_unload, commands::model_set_active, commands::loaded_models, commands::model_trust, commands::model_import_local,
             commands::hf_analyze, commands::hf_install, commands::hf_token_status, commands::hf_token_set,
             commands::downloads_list, commands::download_pause, commands::download_resume, commands::download_cancel,
             commands::settings_get, commands::engine_settings_set, commands::shell_settings_set,
             commands::server_status, commands::server_start, commands::server_stop, commands::server_settings_set, commands::access_key_rotate, commands::firewall_set, commands::server_log,
+            commands::device_setup_status, commands::device_setup_provision, commands::device_setup_clear, commands::developer_api_key, commands::worker_status, commands::worker_start, commands::worker_stop,
             commands::conversations_list, commands::conversation_messages, commands::conversation_create, commands::conversation_rename, commands::conversation_delete, commands::chat_send, commands::chat_cancel,
             commands::playground_run, commands::python_runtime_install, commands::migration_run,
         ])
@@ -234,8 +238,8 @@ pub fn run() {
         // native model and stop the Python worker before the process exits.
         let s = h.state::<AppState>();
         tauri::async_runtime::block_on(async {
-            if let Some(x) = s.server.lock().await.take() { x.stop.cancel(); }
-            if let Some(w) = s.worker.lock().await.take() { w.stop(); }
+            if let Some(x) = s.server.lock().await.take() { let _ = x.shutdown().await; }
+            commands::stop_worker(&s).await;
             s.host.unload_all().await;
             for a in s.registry.adapters() { a.shutdown().await; }
         });

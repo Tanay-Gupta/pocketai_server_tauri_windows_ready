@@ -36,7 +36,7 @@ function Shell() {
       <main className={section === "Chat" ? "min-h-0 flex-1 p-6" : "scroll-area min-h-0 flex-1 px-8 py-7"}>
         <AnimatePresence mode="wait">
           <motion.div key={section} className="mx-auto h-full max-w-[1400px]" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
-            {section === "Server" && <ServerPage />}
+            {section === "Server" && <ServerPage onOpenModels={() => setSection("Models")} />}
             {section === "Models" && <ModelsPage importOpen={importOpen} setImportOpen={setImportOpen} />}
             {section === "Engine" && <EnginePage />}
             {section === "Chat" && <ChatPage />}

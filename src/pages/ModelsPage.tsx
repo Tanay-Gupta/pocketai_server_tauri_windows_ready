@@ -1,9 +1,10 @@
 import clsx from "clsx";
 import { FolderOpen, HardDrive, Layers, Pause, Play, Plus, Trash2, X, Zap } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ImportDialog } from "../components/ImportDialog";
 import { Badge, Empty, ErrorNote, Eyebrow, GlassPanel, Meter, PillButton, useToast } from "../components/ui";
-import { api, errorText } from "../lib/api";
+import { api, errorText, type DefaultCatalogItem } from "../lib/api";
+import { logStartup } from "../lib/diagnostics";
 import { backendLabel, bytes, duration, fitLabel, formatLabel, runtimeLabel, statusMeta, taskLabel } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { ModelTask, ModelView, RuntimeId } from "../lib/types";
@@ -13,7 +14,46 @@ type Filter = { task: ModelTask | "all"; format: string; runtime: RuntimeId | "a
 export function ModelsPage({ importOpen, setImportOpen }: { importOpen: boolean; setImportOpen: (v: boolean) => void }) {
   const { models, downloads, refresh } = useApp();
   const [f, setF] = useState<Filter>({ task: "all", format: "all", runtime: "all", fit: "all", q: "" });
+  const [category, setCategory] = useState<"all" | "general" | "coding" | "reasoning">("all");
+  const [catalog, setCatalog] = useState<DefaultCatalogItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const catalogRequest = useRef(0);
   const toast = useToast();
+
+  const loadCatalog = useCallback(async () => {
+    const requestId = ++catalogRequest.current;
+    let timeoutId: number | undefined;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    logStartup("default model catalogue request started");
+    try {
+      const timeout = new Promise<DefaultCatalogItem[]>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error("The model catalogue request timed out. Retry to try again.")), 15_000);
+      });
+      const items = await Promise.race([api.catalogModels(), timeout]);
+      if (!Array.isArray(items) || items.length === 0) throw new Error("The bundled model catalogue returned no models.");
+      if (requestId === catalogRequest.current) {
+        setCatalog(items);
+        setCatalogLoaded(true);
+        logStartup("default model catalogue request completed", {
+          models: items.length,
+          artifacts: items.reduce((count, item) => count + item.catalog.artifacts.length, 0),
+        });
+      }
+    } catch (error) {
+      if (requestId === catalogRequest.current) {
+        setCatalogError(errorText(error));
+        logStartup("default model catalogue request failed", errorText(error), "error");
+      }
+    } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      if (requestId === catalogRequest.current) setCatalogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
 
   const tasks = useMemo(() => Array.from(new Set(models.flatMap((m) => m.descriptor.tasks))), [models]);
   const formats = useMemo(() => Array.from(new Set(models.map((m) => formatLabel(m.descriptor.format)))), [models]);
@@ -24,6 +64,12 @@ export function ModelsPage({ importOpen, setImportOpen }: { importOpen: boolean;
     if (f.runtime !== "all" && m.routing.recommended !== f.runtime) return false;
     if (f.fit === "fits" && m.plan?.fit === "exceeds_memory") return false;
     if (f.q && !`${d.display_name} ${d.repository ?? ""} ${d.architecture.model_type ?? ""} ${d.architecture.quantization ?? ""}`.toLowerCase().includes(f.q.toLowerCase())) return false;
+    return true;
+  });
+  const catalogShown = catalog.filter((entry) => {
+    const d = entry.catalog;
+    if (category !== "all" && d.category !== category) return false;
+    if (f.q && !`${d.displayName} ${d.id} ${d.architecture} ${d.parameterCount} ${d.license}`.toLowerCase().includes(f.q.toLowerCase())) return false;
     return true;
   });
   const active = downloads.filter((d) => !["completed", "cancelled"].includes(d.state));
@@ -75,7 +121,10 @@ export function ModelsPage({ importOpen, setImportOpen }: { importOpen: boolean;
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <input aria-label="Search models" className="input w-60" placeholder="Search" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
+        <input aria-label="Search models" className="input w-60" placeholder="Search catalogue and installed models" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
+        <select aria-label="Catalogue category" className="input" value={category} onChange={(e) => setCategory(e.target.value as typeof category)}>
+          <option value="all">All categories</option><option value="general">General</option><option value="coding">Coding</option><option value="reasoning">Reasoning</option>
+        </select>
         <select aria-label="Task filter" className="input" value={f.task} onChange={(e) => setF({ ...f, task: e.target.value as Filter["task"] })}>
           <option value="all">All tasks</option>{tasks.map((t) => <option key={t} value={t}>{taskLabel[t]}</option>)}
         </select>
@@ -90,17 +139,82 @@ export function ModelsPage({ importOpen, setImportOpen }: { importOpen: boolean;
         </select>
       </div>
 
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div><Eyebrow>Default Model Catalogue</Eyebrow><p className="mt-1 text-[12.5px] text-muted">{catalogLoaded ? `${catalog.length} models · ${catalog.reduce((n, x) => n + x.catalog.artifacts.length, 0)} artifacts` : catalogLoading ? "Loading model catalogue..." : "Catalogue not loaded"} · downloads use pinned revisions and SHA-256 verification.</p></div>
+        </div>
+        {catalogError ? <GlassPanel className="p-5" role="alert"><div className="flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold text-danger">Unable to load model catalogue</div><div className="mt-1 text-[12.5px] text-muted">{catalogError}</div></div><PillButton variant="primary" busy={catalogLoading} onClick={() => void loadCatalog()}>Retry</PillButton></div></GlassPanel>
+          : catalogLoading && !catalogLoaded ? <GlassPanel className="p-5" role="status"><p className="text-[13px] text-muted">Loading model catalogue...</p></GlassPanel>
+          : catalogShown.length > 0 ? <div className="grid gap-4 xl:grid-cols-2">{catalogShown.map((entry) => <CatalogCard key={entry.catalog.id} entry={entry} onChanged={() => { refresh(); void loadCatalog(); }} />)}</div>
+          : catalogLoaded ? <GlassPanel><Empty icon={<Layers className="h-5 w-5" />} title="No matching catalogue models" body="Try another search or category." /></GlassPanel> : null}
+      </section>
+
+      <section className="space-y-3">
+        <Eyebrow>Your installed models</Eyebrow>
+
       {models.length === 0 ? (
-        <GlassPanel><Empty icon={<Layers className="h-5 w-5" />} title="No models yet" body="Paste a Hugging Face link to import a model. PocketAI checks the format, task and memory needs before anything downloads." action={<PillButton variant="primary" onClick={() => setImportOpen(true)}>Import a model</PillButton>} /></GlassPanel>
+        <GlassPanel><Empty icon={<Layers className="h-5 w-5" />} title="No installed models yet" body="Download a supported model from the default catalogue above, or import a different Hugging Face repository." action={<PillButton variant="primary" onClick={() => setImportOpen(true)}>Import a model</PillButton>} /></GlassPanel>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2">{shown.map((m) => <ModelCard key={m.descriptor.id} m={m} />)}</div>
+        <div className="grid gap-4 xl:grid-cols-2">{shown.map((m) => <ModelCard key={m.descriptor.id} m={m} legacy={!catalog.some((item) => item.catalog.id === m.descriptor.id)} />)}</div>
       )}
+      </section>
       <ImportDialog open={importOpen} onClose={() => setImportOpen(false)} onQueued={refresh} />
     </div>
   );
 }
 
-function ModelCard({ m }: { m: ModelView }) {
+function CatalogCard({ entry, onChanged }: { entry: DefaultCatalogItem; onChanged: () => void }) {
+  const toast = useToast();
+  const d = entry.catalog;
+  const [artifactId, setArtifactId] = useState(d.artifacts[0]?.id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const artifact = d.artifacts.find((a) => a.id === artifactId) ?? d.artifacts[0];
+  const candidate = entry.routing.candidates.find((c) => c.runtime === entry.routing.recommended) ?? entry.routing.candidates[0];
+  const meta = statusMeta[candidate?.status ?? "unsupported"];
+  const canRun = !!entry.routing.recommended;
+
+  async function download() {
+    if (!artifact) return;
+    setBusy(true); setErr(null);
+    try { await api.catalogDownload(d.id, artifact.id); toast(`Queued ${d.displayName} · ${artifact.quantization}`); onChanged(); }
+    catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleLoad() {
+    setBusy(true); setErr(null);
+    try {
+      if (entry.loaded) await api.unloadModel(d.id);
+      else await api.loadModel(d.id);
+      toast(entry.loaded ? "Model unloaded" : "Model loaded"); onChanged();
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <GlassPanel className="p-5" data-testid="catalog-model-card">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="truncate text-[15px] font-semibold">{d.displayName}</span>{entry.installed && <Badge tone="ok">Installed</Badge>}{entry.loaded && <Badge tone="ok"><Zap className="h-3 w-3" /> Loaded</Badge>}</div><div className="mt-1 text-[12px] text-subtle">{d.parameterCount} parameters · {d.contextLength.toLocaleString()} context · {d.license}</div></div>
+        <Badge tone={canRun ? meta.tone : "bad"} title={candidate?.reasons.join(" ") ?? entry.routing.explanation}>{canRun ? meta.label : "Unsupported"}</Badge>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5"><Badge>{d.category}</Badge><Badge>{d.architecture}</Badge><Badge>{d.artifacts.length} quantizations</Badge>{entry.plan && <Badge>{fitLabel[entry.plan.fit]}</Badge>}</div>
+      <p className="mt-3 min-h-10 text-[12.5px] leading-5 text-muted">{canRun ? entry.routing.explanation : `This model cannot be loaded by the installed runtimes. ${entry.routing.explanation}`}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <select aria-label={`${d.displayName} quantization`} className="input min-w-0 flex-1" value={artifact?.id ?? ""} disabled={entry.installed || busy} onChange={(e) => setArtifactId(e.target.value)}>
+          {d.artifacts.map((a) => <option key={a.id} value={a.id}>{a.quantization} · {bytes(a.expectedSize)}</option>)}
+        </select>
+        {entry.installed ? <PillButton variant={entry.loaded ? "secondary" : "primary"} busy={busy} disabled={!entry.loaded && !canRun} onClick={toggleLoad}>{entry.loaded ? "Unload" : "Load"}</PillButton>
+          : <PillButton variant="primary" busy={busy} disabled={!canRun || !artifact} onClick={download}>Download</PillButton>}
+      </div>
+      {entry.installed && <div className="mt-2 text-[11.5px] text-subtle">Delete this installed model below before selecting a different quantization.</div>}
+      <div className="mt-2 text-[11.5px] text-subtle">{artifact?.source.repoId} · revision {artifact?.source.revision.slice(0, 8)}… · {artifact?.filename}</div>
+      {err && <div className="mt-3"><ErrorNote>{err}</ErrorNote></div>}
+    </GlassPanel>
+  );
+}
+
+function ModelCard({ m, legacy }: { m: ModelView; legacy: boolean }) {
   const { refresh } = useApp();
   const toast = useToast();
   const d = m.descriptor;
@@ -126,7 +240,7 @@ function ModelCard({ m }: { m: ModelView }) {
     <GlassPanel className={clsx("p-5", m.loaded && "ring-1 ring-accent-light/40")} data-testid="model-card">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2"><span className="truncate text-[15px] font-semibold">{d.display_name}</span>{m.loaded && <Badge tone="ok"><Zap className="h-3 w-3" /> Loaded</Badge>}</div>
+          <div className="flex flex-wrap items-center gap-2"><span className="truncate text-[15px] font-semibold">{d.display_name}</span>{legacy && <Badge tone="neutral">Legacy / imported</Badge>}{m.loaded && <Badge tone="ok"><Zap className="h-3 w-3" /> Loaded</Badge>}</div>
           <div className="mt-0.5 truncate text-[12px] text-subtle">{d.repository ?? (d.external ? "Local file" : "")}{d.revision ? ` @${d.revision.slice(0, 8)}` : ""}</div>
         </div>
         <Badge tone={meta.tone} title={best?.reasons.join(" ")}>{meta.label}</Badge>

@@ -1,112 +1,60 @@
-# Controller integration
+# Pocket AI Gateway integration
 
-URL: `https://api.pocketaiserver.app` · WS `wss://api.pocketaiserver.app/ws/worker` — unchanged.
+The Windows app connects to the existing gateway at `https://api.pocketaiserver.app`. External applications use the OpenAI-compatible base URL `https://api.pocketaiserver.app/v1`. The backend and its protocol remain unchanged.
 
-## Wire protocol (unchanged; see `pocketai-controller/src/protocol.rs` tests)
+## Device and API credentials
 
-In: `connected{device_id,protocol_version}`, `ready_ack`, `inference_request{request_id,model,messages[{role,content}],max_tokens?,temperature?,top_p?}`, `cancel_request{request_id}`, `pong`.
+The app uses two distinct credentials:
 
-Out: `ready{model,capabilities{context_window,max_output_tokens,supports_auto_max_tokens:true}}`, `not_ready`, `ping`, `inference_result{request_id,status:"completed",output,finish_reason,usage}` | `{…status:"error",error}`.
+| Credential | Prefix | Used for | Storage |
+|---|---|---|---|
+| Worker device token | `pn_dev_` | Native Rust WebSocket authentication | Windows Credential Manager entry `controller_device_token.PocketAI Server (Windows)` |
+| Developer API key | `pn_sk_` | External HTTPS API requests | Windows Credential Manager entry `controller_api_key.PocketAI Server (Windows)` |
 
-Auth `Authorization: Bearer <device_token>`. Ping 25 s. Backoff `min(30, 2^min(n,5))` s + ≤500 ms. 401/403 → `repair_required`, no retry loop. `max_output_tokens` = exact port of `deriveMaxOutputTokens` (ctx − 16).
+The ADMIN_SECRET is only used by the administrator utility. It is prompted with masked input, never packaged, and never sent over the worker connection. The React UI does not receive the worker token. The developer API key is returned to the UI only after the user explicitly asks to reveal or copy it.
 
-Only a loaded **text-generation** model is ever advertised. Embedding/audio/image models are never offered to the relay. `ready`/`not_ready` re-sent on model load/unload/switch.
+## Administrator provisioning
 
-## Server Address and authentication
+The supplied backend requires `X-Admin-Key` for device and API-key administration. It returns both credentials once, at creation time. The PowerShell utility matches the existing schemas:
 
-The UI exposes exactly one connection control: **Server Address** (`https://api.pocketaiserver.app/v1`, read-only, with a copy button). There is no pairing, QR code, credential or token screen.
-
-Authentication is internal. The worker reads a device token from Windows Credential Manager (generic credential, target `controller_device_token.PocketAI Server (Windows)`; see "Credential Manager naming" below) and sends it as `Authorization: Bearer <device_token>`. The UI never reads, shows or accepts credentials. The worker starts at launch only if a token is already stored.
-
-If the server answers 401/403 the worker stops (no retry loop) and its internal status becomes `repair_required` with the message "Authentication failed. The saved device authorization was rejected by the server." The UI has no control for this state; the status name is kept only for protocol/API compatibility.
-
-## Token provisioning — server-side dependency
-
-**This app cannot provision its own device token.** Provisioning requires a backend admin operation. The app will not connect to the relay until a token is present in the credential store.
-
-### How Flutter provisioned tokens (reference)
-
-The Flutter app called two admin endpoints to enroll a device and obtain a token:
-
-```
-POST <base-url>/admin/devices
-  X-Admin-Key: <admin-key>          ← server-side secret; NOT embedded in this app
-  Body: { "name": "<device-name>", "model_id": "<model-id>" }
-
-Response: { "device_id": "…", "device_token": "…" }
-
-POST <base-url>/admin/keys
-  X-Admin-Key: <admin-key>
-  Body: { "device_id": "…", "label": "Mobile Key" }
-
-Response: { "api_key": "…" }
+```text
+GET  /admin/devices
+POST /admin/devices  { "name": "<device-name>", "model_id": "<model-id>" }
+GET  /admin/keys
+POST /admin/keys     { "device_id": "<device-id>", "label": "<label>" }
+POST /admin/keys/{key_id}/rotate
 ```
 
-### Manual provisioning (operations procedure)
+Run `scripts\provision-device.ps1` in the Windows account that will run PocketAI Server. It checks Credential Manager and the backend registry before creating records, stores tokens in separate Credential Manager entries, and prints only masked identifiers. Re-running with both credentials present makes no backend changes. Use `-ValidateExisting` to check that the named device and API-key records remain active; the actual device token is validated when the app connects. If a matching device already exists but its one-time token is unavailable, the utility stops rather than registering a duplicate.
 
-Until the backend exposes a user-facing enrollment endpoint, a device token must be provisioned manually:
+For credentials issued earlier, use `scripts\provision-device.ps1 -ImportExisting`; it asks for each missing token through a masked prompt. To replace a developer key, use the explicit `-RotateApiKey` option. Device credentials do not expire in the supplied contract, but an administrator can revoke them; the backend has no device-token rotation route, so a revoked device needs administrator action. The script is an administrator/developer utility and is excluded from the normal Windows installer.
 
-1. The backend operator calls `POST /admin/devices` with a valid `X-Admin-Key` and receives `device_token`.
-2. On the target machine, run **`scripts\provision-device-token.ps1`** as the normal user (not elevated). It asks for the token with a masked prompt, writes it to Credential Manager in the exact form the app reads, and read-back-checks that the entry exists (it never prints the token):
+## App setup and hosting
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\provision-device-token.ps1            # store
-   powershell -ExecutionPolicy Bypass -File scripts\provision-device-token.ps1 -Check     # does it exist? (no value shown)
-   powershell -ExecutionPolicy Bypass -File scripts\provision-device-token.ps1 -Remove    # delete
-   ```
-3. Restart PocketAI Server. The worker reads the token once at start-up.
+The Hosting page checks Credential Manager without exposing values. If the device is not configured, **Start Pairing** opens a local administrator setup guide. It does not claim to create or cancel a backend pairing session because the backend has no public pairing endpoint. **Stop Pairing** closes that local guide.
 
-This is a provisioning tool for the operator, not a pairing flow: the app has no Pair/Unpair/QR UI and none is added.
+After provisioning, **Check device setup** refreshes the native credential-store status. **Start Server** opens the authenticated outbound worker WebSocket. The app does not automatically start gateway hosting at launch; the user starts it explicitly. Reconnection reuses the stored device token. A 401/403 becomes `repair_required` and does not trigger automatic credential replacement.
 
-#### Credential Manager naming (why `cmdkey` and `PasswordVault` do not work)
+The page separates device setup, model status, worker status, and Developer Access. It shows the external API base URL and, on explicit request, the developer key. It does not show the worker URL, admin routes, ADMIN_SECRET, or device token. Stopping the worker closes the connection and preserves credentials. Self-service unpair/revocation is not exposed; an administrator must revoke the device through the existing admin tools.
 
-Verified from the source of the pinned `keyring` 3.6.3 (`windows-native` backend, `src/windows.rs`):
+The optional **Advanced · Local API** section controls a separate local HTTP server. Its access key, CORS, LAN, and firewall options do not affect gateway authentication.
 
-| Property | What the app reads |
-|---|---|
-| Credential type | `CRED_TYPE_GENERIC` |
-| **TargetName** | `<user>.<service>` = `controller_device_token.PocketAI Server (Windows)` |
-| UserName | `controller_device_token` |
-| CredentialBlob | the token as **UTF-16LE**, no terminator (`get_password` rejects odd lengths / invalid UTF-16) |
-| Persist | `CRED_PERSIST_ENTERPRISE` |
+## Worker WebSocket protocol
 
-* `cmdkey /generic:"PocketAI Server (Windows)" ...` creates a credential whose target is `PocketAI Server (Windows)`, **not** `controller_device_token.PocketAI Server (Windows)`. The app would never find it. (The earlier version of this document recommended it; that was wrong.)
-* `Windows.Security.Credentials.PasswordVault` is a separate, app-container store that `CredReadW` does not see. It cannot be used.
-* The same convention applies to the other secrets (`local_api_access_key`, `huggingface_token`, `controller_api_key`); the script accepts `-Name` for them.
-* `src-tauri/src/platform.rs` has a test (`provisioning_script_matches_the_keyring_target_convention`) that fails if the script and the service name drift apart.
-* **Not yet verified on Windows:** a round trip "script writes, application reads" has not been run on a real machine. It is listed in section I of `WINDOWS_VALIDATION_CHECKLIST.md`.
+The native Rust client connects to `wss://api.pocketaiserver.app/ws/worker` with `Authorization: Bearer <pn_dev_token>`. The credential is not placed in a URL or sent to frontend JavaScript. TLS certificate validation is enabled by the Rust TLS client.
 
-### Security requirements
+Inbound messages: `connected{device_id,protocol_version}`, `ready_ack{device_id}`, `inference_request{request_id,model,messages,max_tokens?,temperature?,top_p?}`, `cancel_request{request_id}`, `pong`.
 
-- **The old Flutter admin key is compromised.** It was embedded in the Flutter source and must be treated as public; the backend operator has to rotate it server-side. Nothing in this repository can do that.
-- The admin key (`X-Admin-Key`) must **never** appear in this app, its logs, or its UI.
-- The device token must **never** be logged, displayed in the UI, or included in any URL.
-- The `/admin/*` endpoints must remain server-side protected; this app has no `/admin` calls.
-- If the server exposes a user-facing enrollment endpoint in the future, it should use a one-time code or QR channel that never shows the final token to the user, and must use HTTPS.
+Outbound messages: `ready{model,capabilities{context_window,max_output_tokens,supports_auto_max_tokens}}`, `not_ready`, `ping`, and correlated `inference_result` success/error messages.
 
-### Credential Manager key names
+Only an actually loaded text-generation model is advertised. The UI reports readiness only after a matching `ready_ack`. An unloaded model sends `not_ready`; model mismatch, invalid parameters, failed generation, and cancellation do not return fabricated success. Token usage comes from the active runtime. The backend supports non-streaming chat completions only.
 
-| Key (user) name | Credential Manager target | Used for |
-|---|---|---|
-| `controller_device_token` | `controller_device_token.PocketAI Server (Windows)` | Worker `Authorization: Bearer` header |
-| `controller_api_key` | `controller_api_key.PocketAI Server (Windows)` | Reserved; not currently used by worker |
-| `local_api_access_key` | `local_api_access_key.PocketAI Server (Windows)` | Local API server access key |
-| `huggingface_token` | `huggingface_token.PocketAI Server (Windows)` | Hugging Face Hub downloads |
-| `pocketai_desktop_access_key` | (Flutter legacy) | Flutter secure-storage secrets are encrypted per app and are **not** read or migrated automatically |
+Heartbeat interval is 25 seconds. Reconnect delay is exponential with jitter, capped at 30 seconds. Invalid credentials stop retries and require administrator provisioning.
 
-## State machine
+## Canonical catalogue
 
-```
-startup
-  ├─ no token in Credential Manager → worker not started (silent)
-  └─ token present → WorkerClient::start()
-       ├─ connecting → wss://.../ws/worker with Bearer <token>
-       │    ├─ 401/403 → RepairRequired (stop, no retry)
-       │    ├─ timeout / network error → reconnect with backoff
-       │    └─ connected → send ready/not_ready based on loaded model
-       │         ├─ inference_request → serve_request → inference_result
-       │         ├─ cancel_request → cancel in-flight
-       │         ├─ ping/pong every 25 s
-       │         └─ server close / error → reconnect with backoff
-       └─ stop (app quit or worker.stop()) → send not_ready, close
-```
+The app bundles `crates/pocketai-core/catalog.json`, which is byte-for-byte identical to the supplied `models.json` at integration time: 19 model IDs and 70 artifact choices. Each download uses its pinned Hugging Face revision, exact artifact path, expected byte size, and SHA-256. The backend `/v1/models` endpoint remains separate and describes the registered device’s active model.
+
+## Validation status
+
+No live production device or external inference request is claimed unless it has been run with administrator-provisioned credentials and a real local model. See `docs/WINDOWS_VALIDATION_CHECKLIST.md` for installed-app and Windows validation steps.

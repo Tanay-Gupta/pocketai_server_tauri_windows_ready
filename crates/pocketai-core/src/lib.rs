@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod backend;
 pub mod budget;
+pub mod catalog;
 pub mod cuda_dirs;
 pub mod db;
 pub mod download;

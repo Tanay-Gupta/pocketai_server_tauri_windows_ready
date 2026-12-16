@@ -8,7 +8,7 @@ The CPU build script, CPU ONNX runtime graph proof, and NSIS resource inspection
 |---|---|
 | Windows CPU build (`scripts\build-cpu.ps1`) | passed; NSIS produced |
 | CPU NSIS payload (Tauri resources) | passed; required CPU ONNX DLLs included, DirectML/CUDA/Vulkan DLLs absent |
-| Other PowerShell scripts (build-standard, build-cuda, diagnose, provision-device-token) | **not run** |
+| Other PowerShell scripts (build-standard, build-cuda, diagnose, provision-device-token, provision-device) | **not run** |
 | Standard-edition `DirectML.dll` resolution | **not run** |
 | Windows-only Rust code (`hardware.rs` `mod win`, `cuda_dirs.rs`, `platform.rs`) | compiled in the Windows CPU Tauri test build; standard/CUDA profiles untested |
 | ONNX CPU generated MatMul graph with the packaged 1.22.0 DLL | passed in the CPU runtime test |
@@ -124,10 +124,14 @@ Run `scripts\diagnose.ps1` and inspect Engine → This PC → each runtime card:
 
 ## I. Local API and controller
 - [ ] `/health`, `/v1/models`, `/v1/chat/completions` (stream + non-stream), `/v1/embeddings` via `curl`
-- [ ] UI shows only the **Server Address** (`https://api.pocketaiserver.app/v1`) with a working copy button; no Pair/Unpair/QR
-- [ ] Provision the credential with `scripts\provision-device-token.ps1` (target `controller_device_token.PocketAI Server (Windows)`), then `-Check`; `cmdkey` / PasswordVault entries are **not** read by the app
-- [ ] Relay connects with the stored credential (internal), `ready`, remote request, cancel, reconnect backoff, 401/403 stops without a retry loop
-- [ ] No stored credential → no UI prompt, no crash
+- [ ] Hosting separates gateway worker status from the advanced local HTTP API; no worker URL, admin route, ADMIN_SECRET or device token is shown
+- [ ] Developer Access shows the remote base URL and masks the developer API key until explicitly shown or copied
+- [ ] Run `scripts\provision-device.ps1` as the target Windows user; confirm exact backend registration, one-time key capture, and separate Credential Manager entries
+- [ ] Restart the app, confirm secure device detection, use **Start Server**, and verify `ready` appears only after `ready_ack`
+- [ ] Send a real external non-streaming chat completion through the backend and confirm local model output and real usage; do not use simulated output as evidence
+- [ ] Stop and restart the worker; confirm `not_ready`, graceful close, and reconnection
+- [ ] Invalid credentials show administrator setup guidance and stop retrying
+- [ ] No stored credential → **Start Pairing** opens the local administrator guide; **Stop Pairing** closes it without claiming a backend session was cancelled
 
 ## J. Model download / import
 - [ ] HF URL import, pause/resume, kill-app-resume, hash verification

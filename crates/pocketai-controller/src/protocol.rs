@@ -16,11 +16,12 @@ pub struct WireMessage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
-    Connected { device_id: String, protocol_version: i64 },
+    Connected { device_id: String, protocol_version: Option<i64> },
     ReadyAck { device_id: String },
-    InferenceRequest { request_id: String, model: String, messages: Vec<WireMessage>, max_tokens: Option<u32>, temperature: Option<f64>, top_p: Option<f64> },
+    InferenceRequest { request_id: String, model: String, messages: Vec<WireMessage>, max_tokens: Option<u32>, temperature: Option<f64>, top_p: Option<f64>, invalid_fields: bool },
     CancelRequest { request_id: String },
     Pong,
+    GatewayError { code: String },
     Unknown(Value),
 }
 
@@ -28,21 +29,32 @@ pub fn parse(raw: &str) -> Option<Incoming> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     Some(match v.get("type").and_then(|t| t.as_str()) {
-        Some("connected") => Incoming::Connected { device_id: s("device_id"), protocol_version: v.get("protocol_version").and_then(|x| x.as_i64()).unwrap_or(1) },
+        Some("connected") => Incoming::Connected { device_id: s("device_id"), protocol_version: v.get("protocol_version").and_then(|x| x.as_i64()) },
         Some("ready_ack") => Incoming::ReadyAck { device_id: s("device_id") },
-        Some("inference_request") => Incoming::InferenceRequest {
-            request_id: s("request_id"),
-            model: s("model"),
-            messages: v.get("messages").and_then(|m| m.as_array()).map(|a| a.iter().map(|m| WireMessage {
-                role: m.get("role").and_then(|r| r.as_str()).unwrap_or("user").to_string(),
-                content: m.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string(),
-            }).collect()).unwrap_or_default(),
-            max_tokens: v.get("max_tokens").and_then(|x| x.as_u64()).map(|x| x as u32),
-            temperature: v.get("temperature").and_then(|x| x.as_f64()),
-            top_p: v.get("top_p").and_then(|x| x.as_f64()),
-        },
+        Some("inference_request") => {
+            let number = |key: &str| v.get(key).filter(|x| !x.is_null());
+            let max = number("max_tokens").and_then(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()));
+            let temperature = number("temperature").and_then(|x| x.as_f64());
+            let top_p = number("top_p").and_then(|x| x.as_f64());
+            let invalid_fields = (number("max_tokens").is_some() && max.is_none())
+                || (number("temperature").is_some() && temperature.is_none())
+                || (number("top_p").is_some() && top_p.is_none());
+            Incoming::InferenceRequest {
+                request_id: s("request_id"),
+                model: s("model"),
+                messages: v.get("messages").and_then(|m| m.as_array()).map(|a| a.iter().map(|m| WireMessage {
+                    role: m.get("role").and_then(|r| r.as_str()).unwrap_or("").to_string(),
+                    content: m.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+                }).collect()).unwrap_or_default(),
+                max_tokens: max,
+                temperature,
+                top_p,
+                invalid_fields,
+            }
+        }
         Some("cancel_request") => Incoming::CancelRequest { request_id: s("request_id") },
         Some("pong") => Incoming::Pong,
+        Some("error") => Incoming::GatewayError { code: s("code") },
         _ => Incoming::Unknown(v),
     })
 }
@@ -75,12 +87,13 @@ mod tests {
 
     #[test]
     fn parses_all_incoming() {
-        assert_eq!(parse(r#"{"type":"connected","device_id":"d1","protocol_version":2}"#), Some(Incoming::Connected { device_id: "d1".into(), protocol_version: 2 }));
+        assert_eq!(parse(r#"{"type":"connected","device_id":"d1","protocol_version":2}"#), Some(Incoming::Connected { device_id: "d1".into(), protocol_version: Some(2) }));
         assert_eq!(parse(r#"{"type":"ready_ack","device_id":"d1"}"#), Some(Incoming::ReadyAck { device_id: "d1".into() }));
         let r = parse(r#"{"type":"inference_request","request_id":"r","model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"max_tokens":5,"temperature":0.2}"#).unwrap();
-        match r { Incoming::InferenceRequest { request_id, messages, max_tokens, temperature, top_p, .. } => { assert_eq!(request_id, "r"); assert_eq!(messages.len(), 2); assert_eq!(max_tokens, Some(5)); assert_eq!(temperature, Some(0.2)); assert_eq!(top_p, None); } _ => panic!() }
+        match r { Incoming::InferenceRequest { request_id, messages, max_tokens, temperature, top_p, invalid_fields, .. } => { assert_eq!(request_id, "r"); assert_eq!(messages.len(), 2); assert_eq!(max_tokens, Some(5)); assert_eq!(temperature, Some(0.2)); assert_eq!(top_p, None); assert!(!invalid_fields); } _ => panic!() }
         assert_eq!(parse(r#"{"type":"cancel_request","request_id":"r"}"#), Some(Incoming::CancelRequest { request_id: "r".into() }));
         assert_eq!(parse(r#"{"type":"pong"}"#), Some(Incoming::Pong));
+        assert_eq!(parse(r#"{"type":"error","code":"WORKER_BUSY"}"#), Some(Incoming::GatewayError { code: "WORKER_BUSY".into() }));
         assert!(matches!(parse(r#"{"type":"future"}"#), Some(Incoming::Unknown(_))));
         assert_eq!(parse("not json"), None);
     }

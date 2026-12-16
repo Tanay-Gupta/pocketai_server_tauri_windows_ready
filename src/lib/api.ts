@@ -18,6 +18,30 @@ export interface ServerStatus {
   running: boolean; address: string | null; settings: ServerSettings; baseUrl: string; lanAddresses: string[];
   accessKey: string | null; firewallRule: boolean;
 }
+export type WorkerStatus = "disconnected" | "connecting" | "connected" | "readiness_pending" | "ready" | "reconnecting" | "repair_required" | "stopping" | "error";
+export interface WorkerState {
+  status: WorkerStatus; device_id: string | null; advertised_model: string | null; last_error: string | null;
+  served: number; reconnect_attempts: number;
+}
+export interface DeviceSetupStatus {
+  deviceConfigured: boolean; developerApiKeyAvailable: boolean;
+  internalTestingProvisioning?: boolean; deviceId?: string | null; provisioningPending?: boolean; setupError?: string | null;
+}
+export interface DefaultCatalogArtifact {
+  id: string; quantization: string; format: string; filename: string;
+  source: { type: string; repoId: string; revision: string; path: string };
+  expectedSize: number; expectedSha256: string;
+}
+export interface DefaultCatalogModel {
+  id: string; displayName: string; architecture: string; parameterCount: string; contextLength: number;
+  category: "general" | "coding" | "reasoning"; license: string;
+  resources: { blockCount?: number; attentionHeadCount?: number; kvHeadCount?: number; keyLength?: number; valueLength?: number; kvCacheType?: string };
+  artifacts: DefaultCatalogArtifact[];
+}
+export interface DefaultCatalogItem {
+  catalog: DefaultCatalogModel; routing: ModelView["routing"]; plan: ModelView["plan"];
+  loaded: boolean; installed: boolean;
+}
 export interface SettingsBundle { engine: EngineSettings; server: ServerSettings; shell: ShellSettings; launchAtStartup: boolean }
 export interface MigrationReport { source_found: boolean; conversations: number; messages: number; memories: number; models_linked: string[]; models_skipped: [string, string][]; settings_imported: string[]; already_done: boolean;
   models_dir?: string | null; models_dir_custom?: boolean; models_already_present?: string[]; warnings?: string[]; pending?: boolean; restart_required?: boolean }
@@ -36,6 +60,8 @@ export const api = {
   runtimes: () => invoke<RuntimeCapabilities[]>("runtimes"),
 
   models: () => invoke<ModelView[]>("models_list"),
+  catalogModels: () => invoke<DefaultCatalogItem[]>("catalog_models"),
+  catalogDownload: (modelId: string, artifactId: string) => invoke<string>("catalog_download", { modelId, artifactId }),
   deleteModel: (id: string) => invoke<void>("model_delete", { id }),
   loadModel: (id: string, runtime?: RuntimeId) => invoke<LoadReport>("model_load", { args: { id, runtime, makeActive: true } }),
   unloadModel: (id: string) => invoke<boolean>("model_unload", { id }),
@@ -65,6 +91,16 @@ export const api = {
   rotateKey: () => invoke<string>("access_key_rotate"),
   setFirewall: (enabled: boolean) => invoke<boolean>("firewall_set", { enabled }),
   serverLog: (onLog: (l: RequestLog) => void) => { const ch = new Channel<RequestLog>(); ch.onmessage = onLog; return invoke<void>("server_log", { ch }); },
+  deviceSetupStatus: () => invoke<DeviceSetupStatus>("device_setup_status"),
+  deviceSetupProvision: (onProgress: (message: string) => void) => {
+    const ch = new Channel<string>(); ch.onmessage = onProgress;
+    return invoke<DeviceSetupStatus>("device_setup_provision", { onProgress: ch });
+  },
+  deviceSetupClear: () => invoke<void>("device_setup_clear"),
+  developerApiKey: () => invoke<string>("developer_api_key"),
+  workerStatus: () => invoke<WorkerState>("worker_status"),
+  workerStart: () => invoke<void>("worker_start"),
+  workerStop: () => invoke<void>("worker_stop"),
 
 
   conversations: () => invoke<Conversation[]>("conversations_list"),

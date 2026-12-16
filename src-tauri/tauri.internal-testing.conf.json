@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PocketAI Server INTERNAL TESTING",
+  "identifier": "app.pocketaiserver.windows.internal-testing",
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "onnxruntime-cpu/onnxruntime.dll": "onnxruntime/onnxruntime.dll",
+      "onnxruntime-cpu/onnxruntime_providers_shared.dll": "onnxruntime/onnxruntime_providers_shared.dll"
+    }
+  }
+}

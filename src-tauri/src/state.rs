@@ -71,6 +71,15 @@ impl EngineSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct ServerSettings { pub port: u16, pub lan_enabled: bool, pub cors_enabled: bool, pub require_access_key: bool, pub start_on_launch: bool }
 impl Default for ServerSettings { fn default() -> Self { Self { port: 11434, lan_enabled: false, cors_enabled: true, require_access_key: true, start_on_launch: true } } }
+impl ServerSettings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.port < 1024 { return Err("Choose a port between 1024 and 65535."); }
+        Ok(())
+    }
+    pub fn requires_listener_restart(&self, next: &Self) -> bool {
+        self.port != next.port || self.lan_enabled != next.lan_enabled
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -86,7 +95,7 @@ pub fn ensure_first_run_engine_settings(db: &pocketai_core::db::Db) -> anyhow::R
     Ok(true)
 }
 
-pub struct ServerHandle { pub stop: CancellationToken, pub addr: std::net::SocketAddr }
+pub type ServerHandle = pocketai_api::ApiServerHandle;
 
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -110,10 +119,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn setting<T: for<'a> Deserialize<'a> + Default>(&self, key: &str) -> T {
-        self.db.lock().unwrap().setting(key).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).setting(key).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
     pub fn set_setting<T: Serialize>(&self, key: &str, v: &T) -> anyhow::Result<()> {
-        self.db.lock().unwrap().set_setting(key, &serde_json::to_value(v)?)?;
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_setting(key, &serde_json::to_value(v)?)?;
         Ok(())
     }
     pub fn engine(&self) -> EngineSettings { self.setting("engine") }
@@ -129,6 +138,10 @@ impl AppState {
     pub fn api_config(&self) -> ApiConfig {
         let s = self.server_settings();
         ApiConfig { access_key: s.require_access_key.then(|| self.access_key()), cors: s.cors_enabled }
+    }
+
+    pub fn update_api_config(&self) {
+        *self.api.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = self.api_config();
     }
 }
 
@@ -260,5 +273,26 @@ mod first_run_tests {
         let c = caps(&[Cpu, Vulkan], &[(Cuda, "cudart64_12.dll not found")]);
         let err = pocketai_core::backend::check_explicit(&c, Cuda).unwrap_err();
         assert!(err.contains("cudart64_12.dll"), "{err}");
+    }
+
+    #[test]
+    fn local_access_key_toggle_persists_without_rebinding_the_listener() {
+        let db = Db::open_in_memory().unwrap();
+        let original = ServerSettings::default();
+        db.set_setting("server", &serde_json::to_value(&original).unwrap()).unwrap();
+
+        let mut enabled = original.clone();
+        enabled.require_access_key = true;
+        db.set_setting("server", &serde_json::to_value(&enabled).unwrap()).unwrap();
+        let loaded: ServerSettings = serde_json::from_value(db.setting("server").unwrap()).unwrap();
+        assert!(loaded.require_access_key);
+        assert!(!original.requires_listener_restart(&loaded));
+
+        let mut disabled = loaded.clone();
+        disabled.require_access_key = false;
+        db.set_setting("server", &serde_json::to_value(&disabled).unwrap()).unwrap();
+        let loaded: ServerSettings = serde_json::from_value(db.setting("server").unwrap()).unwrap();
+        assert!(!loaded.require_access_key);
+        assert!(!enabled.requires_listener_restart(&loaded));
     }
 }

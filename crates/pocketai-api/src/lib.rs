@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 pub type InstalledLister = Arc<dyn Fn() -> Vec<(String, Vec<ModelTask>)> + Send + Sync>;
@@ -62,6 +63,22 @@ pub struct ApiState {
     pub installed: InstalledLister,
     pub log: broadcast::Sender<RequestLog>,
     seq: Arc<AtomicU64>,
+}
+
+/// A bound local API listener. Shutdown waits for Axum's graceful shutdown so
+/// callers can safely rebind the same address immediately afterwards.
+pub struct ApiServerHandle {
+    pub addr: std::net::SocketAddr,
+    shutdown: CancellationToken,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl ApiServerHandle {
+    pub async fn shutdown(self) -> Result<(), String> {
+        self.shutdown.cancel();
+        self.task.await.map_err(|e| format!("Local API task failed: {e}"))?
+            .map_err(|e| format!("Local API shutdown failed: {e}"))
+    }
 }
 
 impl ApiState {
@@ -412,16 +429,37 @@ async fn images(State(s): State<ApiState>, Json(body): Json<Value>) -> Result<Js
 }
 
 /// Serve until `shutdown` is cancelled. Binds 127.0.0.1 or 0.0.0.0 (LAN).
-pub async fn serve(state: ApiState, lan: bool, port: u16, shutdown: CancellationToken) -> std::io::Result<std::net::SocketAddr> {
+pub async fn serve(state: ApiState, lan: bool, port: u16) -> std::io::Result<ApiServerHandle> {
     let addr: std::net::SocketAddr = if lan { ([0, 0, 0, 0], port).into() } else { ([127, 0, 0, 1], port).into() };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let local = listener.local_addr()?;
     let app = router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).with_graceful_shutdown(async move { shutdown.cancelled().await }).await;
+    let shutdown = CancellationToken::new();
+    let signal = shutdown.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).with_graceful_shutdown(async move { signal.cancelled().await }).await
     });
-    Ok(local)
+    Ok(ApiServerHandle { addr: local, shutdown, task })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod server_lifecycle_tests {
+    use super::*;
+
+    fn state() -> ApiState {
+        ApiState::new(ModelHost::default(), ApiConfig { access_key: None, cors: true }, Arc::new(|| vec![]))
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_releases_the_port_before_returning() {
+        let first = serve(state(), false, 0).await.unwrap();
+        let port = first.addr.port();
+        first.shutdown().await.unwrap();
+
+        let second = serve(state(), false, port).await.unwrap();
+        second.shutdown().await.unwrap();
+    }
+}

@@ -13,6 +13,7 @@ use pocketai_core::router::RoutingDecision;
 use pocketai_core::runtime::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use tauri::ipc::Channel;
 use tauri::State;
 use tokio_util::sync::CancellationToken;
@@ -47,6 +48,7 @@ pub fn app_info(s: State<'_, AppState>) -> AppInfo {
     if cfg!(feature = "onnx-cuda") { f.push("ONNX Runtime CUDA"); }
     if cfg!(feature = "candle") { f.push("Candle"); }
     if cfg!(feature = "candle-cuda") { f.push("Candle CUDA"); }
+    if cfg!(feature = "internal-testing") { f.push("INTERNAL TEST ONLY — ADMIN SECRET EMBEDDED"); }
     AppInfo { version: env!("CARGO_PKG_VERSION").into(), data_dir: s.data_dir.display().to_string(), models_dir: s.store.root.display().to_string(), server_address: pocketai_controller::SERVER_ADDRESS.into(), build_features: f, startup_notices: s.startup_notices.clone() }
 }
 
@@ -96,6 +98,76 @@ pub async fn models_list(s: State<'_, AppState>) -> R<Vec<ModelView>> {
     Ok(ds.into_iter().map(|d| view(&s, d, &loaded)).collect())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogModelView {
+    catalog: pocketai_core::catalog::CatalogModel,
+    routing: RoutingDecision,
+    plan: Option<ResourcePlan>,
+    loaded: bool,
+    installed: bool,
+}
+
+fn installed_catalog_ids(db: &std::sync::Mutex<pocketai_core::db::Db>, catalog: &pocketai_core::catalog::DefaultCatalog) -> R<HashSet<String>> {
+    let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut installed = HashSet::new();
+    for item in &catalog.models {
+        if db.model(&item.id).map_err(e)?.is_some() { installed.insert(item.id.clone()); }
+    }
+    Ok(installed)
+}
+
+#[tauri::command]
+pub async fn catalog_models(s: State<'_, AppState>) -> R<Vec<CatalogModelView>> {
+    tracing::info!("catalogue: loading bundled model catalogue");
+    let catalog = pocketai_core::catalog::DefaultCatalog::parse(pocketai_core::BUNDLED_CATALOG).map_err(e)?;
+    let artifact_count = catalog.models.iter().map(|model| model.artifacts.len()).sum::<usize>();
+    tracing::info!(models = catalog.models.len(), artifacts = artifact_count, "catalogue: bundled JSON parsed");
+    let loaded: Vec<String> = s.host.infos().await.into_iter().map(|i| i.id).collect();
+
+    // Keep the database mutex out of `view()`: its resource planner reads the
+    // same settings database through `s.engine()`. Holding this guard while
+    // calling `view()` re-entered the non-reentrant std::sync::Mutex and left
+    // the Tauri invoke pending forever in packaged builds.
+    let installed_ids = installed_catalog_ids(s.db.as_ref(), &catalog)?;
+
+    let mut out = Vec::with_capacity(catalog.models.len());
+    for item in &catalog.models {
+        let descriptor = catalog.model_descriptor(&item.id).map_err(e)?;
+        let model_view = view(&s, descriptor, &loaded);
+        out.push(CatalogModelView { catalog: item.clone(), routing: model_view.routing, plan: model_view.plan, loaded: model_view.loaded, installed: installed_ids.contains(&item.id) });
+    }
+    tracing::info!(models = out.len(), artifacts = artifact_count, "catalogue: model catalogue returned to frontend");
+    Ok(out)
+}
+
+#[cfg(test)]
+mod catalog_command_tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_database_scan_releases_mutex_before_resource_planning() {
+        let db = std::sync::Mutex::new(pocketai_core::db::Db::open_in_memory().unwrap());
+        let catalog = pocketai_core::catalog::DefaultCatalog::parse(pocketai_core::BUNDLED_CATALOG).unwrap();
+        assert_eq!(catalog.models.len(), 19);
+        assert_eq!(catalog.models.iter().map(|model| model.artifacts.len()).sum::<usize>(), 70);
+        let installed = installed_catalog_ids(&db, &catalog).unwrap();
+        assert!(installed.is_empty());
+        assert!(db.try_lock().is_ok(), "catalogue query must release DB lock before view() reads engine settings");
+    }
+}
+
+#[tauri::command]
+pub async fn catalog_download(s: State<'_, AppState>, model_id: String, artifact_id: String) -> R<String> {
+    let catalog = pocketai_core::catalog::DefaultCatalog::parse(pocketai_core::BUNDLED_CATALOG).map_err(e)?;
+    let descriptor = catalog.model_descriptor(&model_id).map_err(e)?;
+    let loaded: Vec<String> = s.host.infos().await.into_iter().map(|i| i.id).collect();
+    let route = view(&s, descriptor, &loaded).routing;
+    if route.recommended.is_none() { return Err(route.explanation); }
+    let plan = catalog.install_plan(&model_id, &artifact_id).map_err(e)?;
+    s.installs.enqueue(plan, fs4_free(&s.store.root))
+}
+
 #[tauri::command]
 pub async fn model_delete(s: State<'_, AppState>, id: String) -> R<()> {
     s.host.remove(&id).await;
@@ -121,6 +193,7 @@ pub async fn model_load(s: State<'_, AppState>, args: LoadArgs) -> R<LoadReport>
     if let Some(p) = plan_for(&s, &d, Some(rid)) {
         if !p.fit.can_run() { return Err(format!("Not enough memory: needs ~{:.1} GB RAM / {:.1} GB VRAM. Lower the context length or choose a smaller quantization.", p.ram_bytes as f64 / 1e9, p.vram_bytes as f64 / 1e9)); }
     }
+    if let Some(w) = s.worker.lock().await.as_ref() { w.mark_not_ready().await?; }
     let adapter = s.registry.get(rid).ok_or("Runtime not registered.")?;
     let caps = adapter.capabilities();
     let mut cfg = s.engine().load_config(&d.id, &caps);
@@ -147,6 +220,7 @@ pub async fn model_load(s: State<'_, AppState>, args: LoadArgs) -> R<LoadReport>
 
 #[tauri::command]
 pub async fn model_unload(s: State<'_, AppState>, id: String) -> R<bool> {
+    if let Some(w) = s.worker.lock().await.as_ref() { w.mark_not_ready().await?; }
     let r = s.host.remove(&id).await;
     if let Some(w) = s.worker.lock().await.as_ref() { w.notify_model_changed(); }
     Ok(r)
@@ -155,6 +229,7 @@ pub async fn model_unload(s: State<'_, AppState>, id: String) -> R<bool> {
 #[tauri::command]
 pub async fn model_set_active(s: State<'_, AppState>, id: String) -> R<()> {
     s.host.get(&id).await.ok_or("Model is not loaded.")?;
+    if let Some(w) = s.worker.lock().await.as_ref() { w.mark_not_ready().await?; }
     s.host.set_active(Some(id)).await;
     if let Some(w) = s.worker.lock().await.as_ref() { w.notify_model_changed(); }
     Ok(())
@@ -288,32 +363,52 @@ pub async fn server_status(s: State<'_, AppState>) -> R<Value> {
 
 pub async fn start_server(s: &AppState) -> R<()> {
     let mut g = s.server.lock().await;
-    if let Some(h) = g.take() { h.stop.cancel(); }
+    if g.is_some() { return Ok(()); }
     let st = s.server_settings();
-    *s.api.config.write().unwrap() = s.api_config();
-    let stop = CancellationToken::new();
-    let addr = pocketai_api::serve(s.api.clone(), st.lan_enabled, st.port, stop.clone()).await.map_err(|x| format!("Could not bind port {}: {x}", st.port))?;
-    *g = Some(ServerHandle { stop, addr });
+    s.update_api_config();
+    let server = pocketai_api::serve(s.api.clone(), st.lan_enabled, st.port).await.map_err(|x| format!("Could not bind port {}: {x}", st.port))?;
+    *g = Some(server);
     Ok(())
 }
 
 #[tauri::command] pub async fn server_start(s: State<'_, AppState>) -> R<()> { start_server(&s).await }
-#[tauri::command] pub async fn server_stop(s: State<'_, AppState>) -> R<()> { if let Some(h) = s.server.lock().await.take() { h.stop.cancel(); } Ok(()) }
+#[tauri::command]
+pub async fn stop_server(s: &AppState) -> R<()> {
+    if let Some(server) = s.server.lock().await.take() { server.shutdown().await?; }
+    Ok(())
+}
+#[tauri::command] pub async fn server_stop(s: State<'_, AppState>) -> R<()> { stop_server(&s).await }
 
 #[tauri::command]
 pub async fn server_settings_set(s: State<'_, AppState>, v: ServerSettings) -> R<()> {
-    if v.port < 1024 { return Err("Choose a port between 1024 and 65535.".into()); }
-    s.set_setting("server", &v).map_err(e)?;
-    *s.api.config.write().unwrap() = s.api_config();
+    v.validate().map_err(str::to_string)?;
+    let old = s.server_settings();
+    let bind_changed = old.requires_listener_restart(&v);
     let running = s.server.lock().await.is_some();
-    if running { start_server(&s).await?; }
+    s.set_setting("server", &v).map_err(e)?;
+    s.update_api_config();
+    // Authentication and CORS are live request policy. Rebinding for those
+    // settings briefly held the old listener open and made the same-port bind
+    // fail, which surfaced as an unhandled toggle rejection in the UI.
+    if running && bind_changed {
+        stop_server(&s).await?;
+        if let Err(err) = start_server(&s).await {
+            s.set_setting("server", &old).map_err(e)?;
+            s.update_api_config();
+            let rollback = start_server(&s).await;
+            return Err(match rollback {
+                Ok(()) => format!("{err} Previous local API settings were restored."),
+                Err(restore) => format!("{err} Previous settings were restored, but the local API could not restart: {restore}"),
+            });
+        }
+    }
     Ok(())
 }
 #[tauri::command]
 pub fn access_key_rotate(s: State<'_, AppState>) -> R<String> {
     let k = secrets::new_access_key();
     secrets::set(secrets::LOCAL_ACCESS_KEY, &k).map_err(e)?;
-    *s.api.config.write().unwrap() = s.api_config();
+    s.update_api_config();
     Ok(k)
 }
 #[tauri::command] pub fn firewall_set(s: State<'_, AppState>, enabled: bool) -> R<bool> { platform::set_firewall_rule(enabled, s.server_settings().port).map_err(e) }
@@ -335,11 +430,82 @@ pub async fn server_log(s: State<'_, AppState>, ch: Channel<pocketai_api::Reques
 // here reads, shows or accepts credentials from the UI.
 
 pub async fn start_worker(s: &AppState) -> R<()> {
+    #[cfg(feature = "internal-testing")]
+    let token = crate::internal_testing::device_token(&s.data_dir)?.ok_or("This device has no stored authorization. Set up the device first.")?;
+    #[cfg(not(feature = "internal-testing"))]
     let token = secrets::get(secrets::DEVICE_TOKEN).ok_or("This device has no stored authorization.")?;
+    let old = {
+        let mut g = s.worker.lock().await;
+        if let Some(w) = g.as_ref().filter(|w| !w.is_finished()) {
+            if w.state.borrow().status == pocketai_controller::WorkerStatus::Error { w.notify_model_changed(); }
+            return Ok(());
+        }
+        g.take()
+    };
+    if let Some(old) = old { old.shutdown().await; }
     let mut g = s.worker.lock().await;
-    if let Some(w) = g.take() { w.stop(); }
+    if g.is_some() { return Ok(()); }
     *g = Some(pocketai_controller::WorkerClient::start(pocketai_controller::server_origin().into(), token, s.host.clone()));
     Ok(())
+}
+
+pub async fn stop_worker(s: &AppState) {
+    let worker = s.worker.lock().await.take();
+    if let Some(worker) = worker { worker.shutdown().await; }
+}
+
+#[tauri::command]
+pub async fn worker_start(s: State<'_, AppState>) -> R<()> { start_worker(&s).await }
+
+#[tauri::command]
+pub async fn worker_stop(s: State<'_, AppState>) -> R<()> { stop_worker(&s).await; Ok(()) }
+
+#[tauri::command]
+pub async fn worker_status(s: State<'_, AppState>) -> R<pocketai_controller::WorkerState> {
+    Ok(s.worker.lock().await.as_ref().map(|w| w.state.borrow().clone()).unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn device_setup_status(s: State<'_, AppState>) -> R<Value> {
+    #[cfg(feature = "internal-testing")]
+    { serde_json::to_value(crate::internal_testing::status(&s.data_dir)?).map_err(e) }
+    #[cfg(not(feature = "internal-testing"))]
+    { let _ = s; Ok(json!({
+        "deviceConfigured": secrets::get(secrets::DEVICE_TOKEN).is_some(),
+        "developerApiKeyAvailable": secrets::get(secrets::CONTROLLER_API_KEY).is_some(),
+        "internalTestingProvisioning": false,
+        "deviceId": null,
+        "provisioningPending": false
+    })) }
+}
+
+/// The developer key is only returned after an explicit user action. Device
+/// tokens remain native-only and are never returned to the WebView.
+#[tauri::command]
+pub fn developer_api_key(s: State<'_, AppState>) -> R<String> {
+    #[cfg(feature = "internal-testing")]
+    { crate::internal_testing::developer_api_key(&s.data_dir)?.ok_or_else(|| "No developer API key is stored. Set up this device first.".to_string()) }
+    #[cfg(not(feature = "internal-testing"))]
+    { let _ = s; secrets::get(secrets::CONTROLLER_API_KEY).ok_or_else(|| "No developer API key is stored. Run the administrator provisioning utility.".to_string()) }
+}
+
+#[tauri::command]
+pub async fn device_setup_provision(s: State<'_, AppState>, on_progress: Channel<String>) -> R<Value> {
+    #[cfg(feature = "internal-testing")]
+    {
+        let status = crate::internal_testing::provision(&s.data_dir, &s.host, |message| { let _ = on_progress.send(message.to_string()); }).await?;
+        serde_json::to_value(status).map_err(e)
+    }
+    #[cfg(not(feature = "internal-testing"))]
+    { let _ = (s, on_progress); Err("Automatic device provisioning is available only in the private internal-testing build.".into()) }
+}
+
+#[tauri::command]
+pub fn device_setup_clear(s: State<'_, AppState>) -> R<()> {
+    #[cfg(feature = "internal-testing")]
+    { crate::internal_testing::clear(&s.data_dir) }
+    #[cfg(not(feature = "internal-testing"))]
+    { let _ = s; Err("Local testing configuration is not enabled in this build.".into()) }
 }
 
 // ------------------------------------------------------------------ chat
