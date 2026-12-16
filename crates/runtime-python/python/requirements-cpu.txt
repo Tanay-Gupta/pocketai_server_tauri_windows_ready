@@ -1,0 +1,16 @@
+# Managed Transformers runtime — CPU. Exact pins; regenerate with hashes via
+#   uv pip compile requirements-cpu.in --generate-hashes -o requirements-cpu.txt
+# before release (docs/INFERENCE_RUNTIMES.md). Installed with --require-hashes
+# in release builds.
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+torch==2.7.1
+transformers==4.53.2
+diffusers==0.34.0
+accelerate==1.8.1
+safetensors==0.5.3
+tokenizers==0.21.2
+sentencepiece==0.2.0
+pillow==11.3.0
+soundfile==0.13.1
+numpy==2.2.6

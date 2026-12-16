@@ -1,0 +1,26 @@
+[package]
+name = "runtime-llamacpp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["native", "vulkan"]
+# The Flutter build shipped Vulkan + CPU only (no ggml-cuda.dll). Vulkan stays
+# the default GPU path. CUDA is opt-in and must be built on a machine with the
+# CUDA toolkit; release CI produces a separate "-cuda" artifact.
+vulkan = ["native", "llama-cpp-2?/vulkan"]
+cuda = ["native", "llama-cpp-2?/cuda"]
+# Real inference adapter. Disable to build the rest of the app without a C++
+# toolchain (the adapter then reports itself unavailable — it never fakes).
+native = ["dep:llama-cpp-2"]
+
+[dependencies]
+pocketai-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+llama-cpp-2 = { version = "0.1.114", default-features = false, features = ["openmp", "sampler", "common"], optional = true }

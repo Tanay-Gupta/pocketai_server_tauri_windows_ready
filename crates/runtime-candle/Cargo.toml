@@ -1,0 +1,25 @@
+[package]
+name = "runtime-candle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["native"]
+native = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:minijinja"]
+# CUDA requires the CUDA toolkit at build time (separate release artifact).
+cuda = ["native", "candle-core?/cuda", "candle-nn?/cuda", "candle-transformers?/cuda"]
+
+[dependencies]
+pocketai-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+candle-core = { version = "0.9", optional = true }
+candle-nn = { version = "0.9", optional = true }
+candle-transformers = { version = "0.9", optional = true }
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+minijinja = { version = "2", features = ["loader", "json"], optional = true }

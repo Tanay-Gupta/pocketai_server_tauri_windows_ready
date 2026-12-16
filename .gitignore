@@ -1,0 +1,31 @@
+# dependencies / build output
+node_modules/
+dist/
+target/
+src-tauri/gen/
+*.tsbuildinfo
+
+# CUDA DLLs are copied from CUDA_PATH at build time and must never be committed
+src-tauri/cuda-dlls/*
+!src-tauri/cuda-dlls/.gitkeep
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# secrets / local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# tooling / OS
+.bob/
+.DS_Store
+Thumbs.db
+*.log
+*.zip
+src-tauri/onnxruntime-cpu/

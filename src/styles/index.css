@@ -1,0 +1,39 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tokens from pa_theme.dart (PaColors.dark / PaColors.light). */
+:root {
+  --canvas: 245 245 247; --text: 29 29 31; --text-muted: 82 82 91; --text-subtle: 113 113 122;
+  --glass-fill: rgba(255,255,255,0.82); --glass-border: rgba(0,0,0,0.07); --hairline: rgba(0,0,0,0.06);
+  --nav-track: rgba(0,0,0,0.05); --nav-active: #ffffff; --nav-active-text: #1d1d1f; --input-fill: rgba(0,0,0,0.04);
+  --titlebar: rgba(255,255,255,0.8); --code-fill: rgba(0,0,0,0.05); --switch-off: rgba(0,0,0,0.16);
+  color-scheme: light;
+}
+.dark {
+  --canvas: 9 9 11; --text: 245 245 247; --text-muted: 161 161 170; --text-subtle: 113 113 122;
+  --glass-fill: rgba(255,255,255,0.035); --glass-border: rgba(255,255,255,0.08); --hairline: rgba(255,255,255,0.07);
+  --nav-track: rgba(255,255,255,0.05); --nav-active: rgba(255,255,255,0.12); --nav-active-text: #ffffff; --input-fill: rgba(0,0,0,0.25);
+  --titlebar: rgba(9,9,11,0.85); --code-fill: rgba(0,0,0,0.35); --switch-off: rgba(255,255,255,0.16);
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-canvas text-ink font-sans antialiased; font-feature-settings: "ss01"; overflow: hidden; user-select: none; }
+input, textarea, [data-selectable] { user-select: text; }
+::selection { background: rgba(110,231,168,0.28); }
+
+.glass { background: var(--glass-fill); border: 1px solid var(--glass-border); border-radius: 24px; }
+.dark .glass { backdrop-filter: blur(28px) saturate(1.2); }
+.hairline { border-color: var(--hairline); }
+.nav-track { background: var(--nav-track); }
+.nav-active { background: var(--nav-active); color: var(--nav-active-text); }
+.input { background: var(--input-fill); border: 1px solid var(--glass-border); border-radius: 12px; @apply px-3 py-2 text-sm outline-none transition focus:border-accent-light/60 focus:ring-2 focus:ring-accent-light/20; }
+.code { background: var(--code-fill); border-radius: 12px; @apply font-mono text-[12.5px]; }
+.titlebar { background: var(--titlebar); border-bottom: 1px solid var(--hairline); -webkit-app-region: drag; }
+.no-drag { -webkit-app-region: no-drag; }
+.eyebrow { @apply text-[11px] font-medium uppercase tracking-[0.09em]; }
+.scroll-area { overflow-y: auto; scrollbar-gutter: stable; }
+.scroll-area::-webkit-scrollbar { width: 10px; }
+.scroll-area::-webkit-scrollbar-thumb { background: rgba(127,127,127,0.25); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+:focus-visible { outline: 2px solid #6EE7A8; outline-offset: 2px; }

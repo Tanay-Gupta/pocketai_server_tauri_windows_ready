@@ -1,0 +1,217 @@
+name: windows
+
+# IMPORTANT: a green run of these jobs on a GitHub-hosted Windows runner shows that the code
+# COMPILES and the unit tests pass. It does NOT prove CUDA or any GPU inference: hosted runners have
+# no NVIDIA GPU and no CUDA toolkit, and no job here loads a model. Inference, CUDA and installer
+# contents must be checked on a real machine with docs/WINDOWS_VALIDATION_CHECKLIST.md.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      cuda:
+        description: "Also run the CUDA build job (needs a runner with the CUDA 12.x toolkit; see docs/CUDA_BUILD.md)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  standard:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Rust toolchain (stable, MSVC)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc -Vv
+          cargo -V
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Verify native build dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fail = @()
+
+          # --- Visual Studio 2022 Build Tools / MSVC (via vswhere)
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { $fail += 'vswhere.exe not found'; }
+          else {
+            $vs = & $vswhere -latest -products * -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vs) { $fail += 'VS 2022 with the MSVC x64 toolset (VC.Tools.x86.x64) not found' } else { Write-Host "VS 2022: $vs" }
+          }
+
+          # --- Windows SDK
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+          if (-not $sdk) { $fail += 'Windows 10/11 SDK not found' } else { Write-Host "Windows SDK: $($sdk.Name)" }
+
+          # --- CMake >= 3.24
+          $cm = Get-Command cmake -ErrorAction SilentlyContinue
+          if (-not $cm) { $fail += 'cmake not on PATH' }
+          else {
+            $v = [version]((& cmake --version | Select-Object -First 1) -replace '[^0-9.]', '')
+            Write-Host "CMake: $v"
+            if ($v -lt [version]'3.24') { $fail += "CMake $v is older than 3.24" }
+          }
+
+          # --- LLVM / clang (bindgen) + LIBCLANG_PATH
+          $libclang = $null
+          foreach ($d in @($env:LIBCLANG_PATH, "$env:ProgramFiles\LLVM\bin")) {
+            if ($d -and (Test-Path (Join-Path $d 'libclang.dll'))) { $libclang = $d; break }
+          }
+          if (-not $libclang) { $fail += 'libclang.dll not found (install LLVM, set LIBCLANG_PATH)' }
+          else {
+            "LIBCLANG_PATH=$libclang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "LIBCLANG_PATH: $libclang"
+          }
+
+          # --- WebView2 runtime (Tauri bundles an installer bootstrapper, but dev/test needs the runtime)
+          $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          if (-not $wv) { $wv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue }
+          if (-not $wv) { $fail += 'WebView2 runtime not found' } else { Write-Host "WebView2: $($wv.pv)" }
+
+          # --- Rust target
+          $host_triple = (rustc -vV | Select-String '^host:').ToString().Split(' ')[1]
+          if ($host_triple -ne 'x86_64-pc-windows-msvc') { $fail += "Rust host is $host_triple, expected x86_64-pc-windows-msvc" }
+
+          # --- Node
+          $nv = (node -v)
+          Write-Host "Node: $nv"
+          if (-not $nv.StartsWith('v26.')) { $fail += "Node is $nv, expected v26.x" }
+
+          if ($fail.Count) { $fail | ForEach-Object { Write-Error $_ -ErrorAction Continue }; exit 1 }
+
+      # The Vulkan SDK is only needed because the standard build enables llama.cpp's Vulkan backend
+      # (glslc + headers). The CPU-only build (job `cpu`) does not need it.
+      # Pinned to the commit that the v1.2 tag pointed at when this file was written
+      # (git ls-remote); a moved tag can no longer change what runs. The SDK version the action
+      # downloads is still the action's default and is not pinned here.
+      - name: Install Vulkan SDK (standard build only)
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+
+      - name: Verify Vulkan SDK
+        shell: pwsh
+        run: |
+          if (-not $env:VULKAN_SDK -or -not (Test-Path "$env:VULKAN_SDK\Bin\glslc.exe")) { Write-Error 'VULKAN_SDK / glslc.exe missing'; exit 1 }
+          Write-Host "VULKAN_SDK: $env:VULKAN_SDK"
+
+      - name: Frontend
+        shell: pwsh
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Rust tests (pure-Rust crates, no native runtimes)
+        run: cargo test --locked --workspace --no-default-features --exclude pocketai-server
+
+      - name: Rust tests (full, native runtimes)
+        run: cargo test --locked --workspace
+
+      - name: Python worker protocol tests
+        run: python crates/runtime-python/python/test_worker.py
+
+      - name: Build installers (standard)
+        run: npx tauri build -- --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-standard
+          path: target/release/bundle/**
+          if-no-files-found: error
+
+  # CPU-only profile: no Vulkan SDK, no DirectML provider feature, no CUDA. Uses the same script a
+  # developer runs locally; it checks the toolchain, runs tests, builds and asserts the installers exist.
+  # Compiling this profile does not prove CPU inference works.
+  cpu:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Rust toolchain (stable, MSVC)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc -Vv
+          cargo -V
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-cpu-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-cpu-${{ runner.os }}-
+
+      # build-cpu.ps1 runs: npm ci, npm test, cargo test --locked (pure-Rust crates), then
+      # `npx tauri build --features cpu -- --locked --no-default-features`, then asserts installers.
+      - name: Build CPU-only installers
+        shell: pwsh
+        run: ./scripts/build-cpu.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-cpu
+          path: target/release/bundle/**
+          if-no-files-found: error
+
+  # Not part of normal CI: GitHub-hosted windows runners do not ship the CUDA toolkit and have no
+  # NVIDIA GPU. Run manually (workflow_dispatch -> cuda=true) on a self-hosted runner that has
+  # CUDA 12.x installed. Building is possible without a GPU if CUDA_COMPUTE_CAP is set.
+  cuda:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cuda }}
+    runs-on: [self-hosted, windows, x64, cuda]
+    timeout-minutes: 180
+    env:
+      CUDA_COMPUTE_CAP: "86"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - name: Build CUDA installers
+        shell: pwsh
+        run: |
+          npm ci
+          ./scripts/build-cuda.ps1 -ComputeCap $env:CUDA_COMPUTE_CAP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-cuda
+          path: target/release/bundle/**
+          if-no-files-found: error

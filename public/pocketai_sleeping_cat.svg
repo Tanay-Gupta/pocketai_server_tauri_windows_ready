@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
+  <title>Sleeping kitten — PocketAI</title>
+  <desc>A small, soft, realistic-cute cream kitten resting with its paws tucked over a gentle mint-green curve. Transparent background.</desc>
+  <defs>
+    <linearGradient id="fur" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#FFFEFA"/>
+      <stop offset=".62" stop-color="#FFF8EF"/>
+      <stop offset="1" stop-color="#F2E4D9"/>
+    </linearGradient>
+    <linearGradient id="ear" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#F6C8C4"/>
+      <stop offset="1" stop-color="#E9A9AA"/>
+    </linearGradient>
+    <linearGradient id="paw" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFFEFA"/>
+      <stop offset="1" stop-color="#F3E7DE"/>
+    </linearGradient>
+    <radialGradient id="cheek">
+      <stop stop-color="#F5B6B5" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#F5B6B5" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+
+  <!-- Soft grounding shadow -->
+  <ellipse cx="363" cy="365" rx="208" ry="19" fill="#789F91" opacity=".15" filter="url(#softShadow)"/>
+
+  <!-- Tail curled behind the body -->
+  <path d="M180 330C111 334 91 287 116 248C139 213 189 220 204 252C216 278 195 301 174 289"
+        fill="none" stroke="#EEDFD4" stroke-width="35" stroke-linecap="round"/>
+  <path d="M180 330C111 334 91 287 116 248C139 213 189 220 204 252"
+        fill="none" stroke="#FFF9F2" stroke-width="25" stroke-linecap="round"/>
+
+  <!-- Body -->
+  <path d="M147 334C151 278 204 237 283 235C371 232 458 268 488 322C504 351 484 370 449 371H198C163 371 143 357 147 334Z"
+        fill="url(#fur)" stroke="#E9D8CD" stroke-width="3"/>
+
+  <!-- Head silhouette and ears -->
+  <path d="M211 185L224 87C227 61 248 57 266 77L307 119C334 107 368 107 396 119L438 78C458 59 479 69 481 95L491 189C498 257 445 300 352 302C260 304 205 263 211 185Z"
+        fill="url(#fur)" stroke="#E7D5C9" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Inner ears -->
+  <path d="M242 119L250 91Q253 82 261 91L289 126Q266 129 242 145Z" fill="url(#ear)" opacity=".9"/>
+  <path d="M422 126L455 91Q464 82 466 98L472 145Q447 130 422 126Z" fill="url(#ear)" opacity=".9"/>
+  <path d="M253 105L269 126M452 105L438 126" stroke="#F9D9D3" stroke-width="4" stroke-linecap="round" opacity=".8"/>
+
+  <!-- Soft forehead markings -->
+  <path d="M331 125Q350 142 369 125" fill="none" stroke="#E9DCD2" stroke-width="5" stroke-linecap="round" opacity=".65"/>
+  <path d="M347 119Q352 133 356 139" fill="none" stroke="#E9DCD2" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+
+  <!-- Sleeping eyes -->
+  <path d="M265 202Q284 221 305 201" fill="none" stroke="#75636A" stroke-width="6" stroke-linecap="round"/>
+  <path d="M391 201Q412 221 432 202" fill="none" stroke="#75636A" stroke-width="6" stroke-linecap="round"/>
+  <path d="M270 198Q284 207 298 198M396 198Q410 207 425 198" fill="none" stroke="#A38B8C" stroke-width="2.5" stroke-linecap="round" opacity=".6"/>
+
+  <!-- Nose and tiny smile -->
+  <path d="M342 225Q351 218 360 225Q356 235 351 235Q346 235 342 225Z" fill="#D98F96"/>
+  <path d="M351 235Q345 247 333 245M351 235Q357 247 369 245" fill="none" stroke="#8D7376" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Whisker freckles and whiskers -->
+  <g fill="#B99FA0" opacity=".8">
+    <circle cx="309" cy="230" r="2.6"/><circle cx="319" cy="239" r="2.2"/>
+    <circle cx="393" cy="230" r="2.6"/><circle cx="383" cy="239" r="2.2"/>
+  </g>
+  <g stroke="#C9B4AD" stroke-width="2.2" stroke-linecap="round" opacity=".8">
+    <path d="M307 240L270 232M307 248L271 252M395 240L432 232M395 248L431 252"/>
+  </g>
+
+  <!-- Blushing cheeks -->
+  <ellipse cx="286" cy="231" rx="30" ry="17" fill="url(#cheek)"/>
+  <ellipse cx="417" cy="231" rx="30" ry="17" fill="url(#cheek)"/>
+
+  <!-- Front paws tucked over the edge -->
+  <path d="M201 331C201 306 219 291 244 293C268 295 280 314 275 338C271 357 251 365 228 360C210 356 201 346 201 331Z"
+        fill="url(#paw)" stroke="#E7D5C9" stroke-width="3"/>
+  <path d="M425 337C420 313 435 295 460 294C484 294 501 311 498 337C496 357 478 365 455 361C437 359 428 350 425 337Z"
+        fill="url(#paw)" stroke="#E7D5C9" stroke-width="3"/>
+  <g stroke="#E4CFC4" stroke-width="2.4" stroke-linecap="round" opacity=".9">
+    <path d="M230 337V346M245 337V346M455 337V346M470 337V346"/>
+  </g>
+
+  <!-- Fur highlights -->
+  <path d="M238 164Q245 139 264 133M455 164Q451 139 434 132" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" opacity=".65"/>
+  <path d="M188 330Q195 302 221 292" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" opacity=".55"/>
+
+  <!-- Small floating heart -->
+  <path d="M521 92C533 70 559 77 557 96C555 112 530 132 525 136C519 119 499 103 505 89C509 79 520 81 521 92Z"
+        fill="none" stroke="#F18A9C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

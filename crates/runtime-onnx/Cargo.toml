@@ -1,0 +1,32 @@
+[package]
+name = "runtime-onnx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["native", "directml"]
+native = ["dep:ort", "dep:tokenizers", "dep:ndarray", "dep:image"]
+# DirectML EP (DirectX 12 GPUs from any vendor). ONNX Runtime notes DirectML is
+# in sustained engineering and new work moves to Windows ML; Windows ML is
+# tracked as a follow-up adapter backend (docs/INFERENCE_RUNTIMES.md).
+directml = ["native", "ort?/directml", "ort?/download-binaries", "ort?/copy-dylibs"]
+cuda = ["native", "ort?/cuda", "ort?/download-binaries", "ort?/copy-dylibs"]
+# The CPU edition loads the matching Microsoft ONNX Runtime CPU package from
+# Tauri's packaged resources. This avoids ort-sys's copy-dylibs staging logic.
+cpu-dynamic = ["native", "ort?/load-dynamic"]
+
+[dependencies]
+pocketai-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+# Version-sensitive calls are confined to src/session.rs.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "ndarray"], optional = true }
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
+ndarray = { version = "0.16", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }

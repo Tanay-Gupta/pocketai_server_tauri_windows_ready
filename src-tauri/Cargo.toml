@@ -1,0 +1,68 @@
+[package]
+name = "pocketai-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "PocketAI Server for Windows"
+
+[lib]
+name = "pocketai_server_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Standard build: llama.cpp (Vulkan + CPU), ONNX Runtime (DirectML + CPU), Candle (CPU).
+default = ["llamacpp", "onnx", "candle"]
+llamacpp = ["runtime-llamacpp/native", "runtime-llamacpp/vulkan"]
+onnx = ["runtime-onnx/native", "runtime-onnx/directml"]
+candle = ["runtime-candle/native"]
+# CPU-only build (no Vulkan, no DirectML, no CUDA):
+#   cargo build --no-default-features --features cpu
+llamacpp-cpu = ["runtime-llamacpp/native"]
+onnx-cpu = ["runtime-onnx/cpu-dynamic"]
+cpu = ["llamacpp-cpu", "onnx-cpu", "candle"]
+# Diagnostic CPU installer: adds the Tauri DevTools compile feature only here.
+diagnostic = ["cpu", "tauri/devtools"]
+# CUDA build (needs the CUDA 12.x toolkit at build time; see docs/CUDA_BUILD.md):
+#   npx tauri build --features cuda -c src-tauri/tauri.cuda.conf.json
+llamacpp-cuda = ["llamacpp", "runtime-llamacpp/cuda"]
+onnx-cuda = ["onnx", "runtime-onnx/cuda"]
+candle-cuda = ["candle", "runtime-candle/cuda"]
+cuda = ["llamacpp-cuda", "onnx-cuda", "candle-cuda"]
+
+[dependencies]
+pocketai-core.workspace = true
+pocketai-api.workspace = true
+pocketai-controller.workspace = true
+runtime-llamacpp.workspace = true
+runtime-onnx.workspace = true
+runtime-candle.workspace = true
+runtime-python.workspace = true
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+chrono.workspace = true
+uuid.workspace = true
+rand.workspace = true
+keyring = { version = "3", features = ["windows-native"] }
+sysinfo = "0.33"
+fs4 = { version = "0.13", features = ["sync"] }
+local-ip-address = "0.6"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_DXCore",
+] }

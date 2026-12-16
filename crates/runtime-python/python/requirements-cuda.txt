@@ -1,0 +1,22 @@
+# Managed Transformers runtime — NVIDIA CUDA profile. Exact pins; same package
+# set as requirements-cpu.txt except torch, which comes from the PyTorch CUDA 12.6
+# wheel index. Regenerate with hashes before release (docs/PYTHON_RUNTIME.md).
+#
+# torch 2.7.1+cu126 bundles its own CUDA 12.6 runtime and cuDNN: no CUDA Toolkit
+# install is needed. It needs an NVIDIA driver that supports CUDA >= 12.6
+# (Windows driver >= 560.76) and a GPU with compute capability 5.0-9.0
+# (Maxwell .. Hopper; includes Turing/Ampere/Ada such as the RTX 20/30/40 series).
+# Blackwell (RTX 50 series, sm_120) needs a newer torch built with CUDA 12.8 and
+# is NOT covered by this profile.
+--index-url https://download.pytorch.org/whl/cu126
+--extra-index-url https://pypi.org/simple
+torch==2.7.1+cu126
+transformers==4.53.2
+diffusers==0.34.0
+accelerate==1.8.1
+safetensors==0.5.3
+tokenizers==0.21.2
+sentencepiece==0.2.0
+pillow==11.3.0
+soundfile==0.13.1
+numpy==2.2.6
